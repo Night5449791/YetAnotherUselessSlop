@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Universal Auto Unlock
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
-// @version      2.2.0
-// @description  自动完成受支持的解锁页（Rekonise、Linkvertise、LootLabs、Work.ink 等）的全部步骤，完成后打开最终链接或展示结果。所有行为可在顶部 const Config 中配置。
+// @version      2.4.0
+// @description  自动或拟人化完成受支持的解锁页（Rekonise、Linkvertise、LootLabs、Work.ink 等）。mode 为 'manual' 时像真人一样通过页面按钮逐步操作（不调用接口）；'auto' 为接口自动模式。
 // @match        https://rekonise.com/*
 // @match        https://www.rekonise.com/*
 // @match        https://linkvertise.com/*
@@ -49,30 +49,26 @@
   'use strict';
 
   const Config = {
-    // ===== 平台开关（设为 false 关闭对应平台） =====
-    providers: {
-      rekonise: true,
-      linkvertise: true,
-      lootlabs: true,
-      workink: true,
-      others: true, // cuty.io / cety.app / cuttty.com / lockr.* / link-unlock.com
-    },
+    // ===== 解锁模式 =====
+    // 'manual': 像真人一样滚动、移动鼠标、带随机延迟点击页面按钮（不调用解锁接口，规避检测）
+    // 'auto':   直接调用接口/远程服务自动完成
+    mode: 'manual',
 
-    // ===== Linkvertise =====
+    // ===== Linkvertise（仅 auto 模式） =====
     linkvertise: {
       useLocal: true,          // true: 本地 GraphQL 直连；false: 交给远程解锁
       maxSteps: 24,            // 最多处理的任务步数
       retries: 2,              // 本地失败后的重试次数
     },
 
-    // ===== 远程解锁服务（LootLabs / Work.ink 等，也作为 Linkvertise 后备） =====
+    // ===== 远程解锁服务（仅 auto 模式：LootLabs / Work.ink 等，也作为 Linkvertise 后备） =====
     remote: {
       enabled: true,
       endpoint: 'https://trw.lat/api/bypass',
       origin: 'Userscript',
       mode: 'stream',
       waitSeconds: 5,          // 请求前等待秒数，避免请求过快被检测
-      secureMode: true,        // true 时固定等待 15 秒（同 F.E.A.R SecureMode）
+      secureMode: false,        // true 时固定等待 15 秒（同 F.E.A.R SecureMode）
       retries: 0,              // 失败重试次数，0 表示只尝试一次
       fallbackOnLocalError: true, // Linkvertise 本地失败后自动切换远程
     },
@@ -90,10 +86,19 @@
       tickMs: 400,             // 状态轮询间隔
       showPanel: true,         // 显示右下角状态面板
       autoOpen: true,          // 解锁后自动在新标签页打开结果
+      human: {                 // manual 模式的拟人节奏
+        minDelayMs: 700,       // 点击前最短等待
+        maxDelayMs: 1800,      // 点击前最长等待
+        hoverMs: 250,          // 悬停多久后按下
+      },
     },
 
     debug: false,              // true 时在控制台输出调试信息
   };
+
+  function isManualMode() {
+    return String(Config.mode || '').toLowerCase() === 'manual';
+  }
 
   function cfgNumber(value, fallback, min) {
     const n = Number(value);
@@ -107,6 +112,68 @@
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function randomBetween(min, max) {
+    const lo = cfgNumber(min, 0, 0);
+    const hi = Math.max(lo, cfgNumber(max, lo, 0));
+    return lo + Math.random() * (hi - lo);
+  }
+
+  const humanCursor = { x: 0, y: 0, ready: false };
+
+  // manual 模式：滚动到可见区域、移动鼠标、悬停、按下/松开，再触发点击。
+  async function humanClick(el) {
+    const doc = el.ownerDocument || document;
+    const win = doc.defaultView || window;
+    const human = Config.ui.human || {};
+    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }); }
+    catch (e) { try { el.scrollIntoView(); } catch (e2) { /* ignore */ } }
+
+    await sleep(randomBetween(human.minDelayMs, human.maxDelayMs));
+
+    const rect = el.getBoundingClientRect();
+    const x = rect.left + rect.width * (0.35 + Math.random() * 0.3);
+    const y = rect.top + rect.height * (0.35 + Math.random() * 0.3);
+    if (!humanCursor.ready) {
+      humanCursor.x = (win.innerWidth || 1024) * (0.2 + Math.random() * 0.6);
+      humanCursor.y = (win.innerHeight || 768) * (0.2 + Math.random() * 0.6);
+      humanCursor.ready = true;
+    }
+
+    const MouseEvt = win.MouseEvent || MouseEvent;
+    const steps = 6;
+    for (let i = 1; i <= steps; i++) {
+      const px = humanCursor.x + (x - humanCursor.x) * (i / steps) + (Math.random() - 0.5) * 4;
+      const py = humanCursor.y + (y - humanCursor.y) * (i / steps) + (Math.random() - 0.5) * 4;
+      try { doc.dispatchEvent(new MouseEvt('mousemove', { bubbles: true, clientX: px, clientY: py })); } catch (e) { /* ignore */ }
+      await sleep(randomBetween(18, 55));
+    }
+    humanCursor.x = x;
+    humanCursor.y = y;
+
+    const eventOpts = { bubbles: true, cancelable: true, view: win, clientX: x, clientY: y, button: 0 };
+    try { el.dispatchEvent(new MouseEvt('mouseover', eventOpts)); } catch (e) { /* ignore */ }
+    try { el.dispatchEvent(new MouseEvt('mouseenter', eventOpts)); } catch (e) { /* ignore */ }
+    try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+
+    const hoverMs = cfgNumber(human.hoverMs, 250, 0);
+    await sleep(randomBetween(hoverMs, hoverMs + 350));
+
+    try { el.dispatchEvent(new MouseEvt('mousedown', eventOpts)); } catch (e) { /* ignore */ }
+    await sleep(randomBetween(45, 130));
+    try { el.dispatchEvent(new MouseEvt('mouseup', eventOpts)); } catch (e) { /* ignore */ }
+    try { el.click(); } catch (e) { /* ignore */ }
+    await sleep(randomBetween(250, 700));
+  }
+
+  function clickElement(el) {
+    if (!el) return;
+    if (!isManualMode()) {
+      el.click();
+      return;
+    }
+    return humanClick(el);
   }
 
   const OPEN_EVENT = 'universal-auto-unlock:open';
@@ -130,6 +197,7 @@
     result: null,
     links: [],
     lastClickAt: 0,
+    busy: false,
     unlockClicks: 0,
     unlockClickedAt: 0,
     unlockInFlight: false,
@@ -235,7 +303,7 @@
 
   // ---------- 平台适配器 ----------
   //
-  // 新增平台（Linkvertise / LootLabs / AdMaven 等）时向 PROVIDERS 追加对象：
+  // 新增平台（Linkvertise / LootLabs / AdMaven 等）时向 AUTO_PROVIDERS 或 MANUAL_PROVIDERS 追加对象：
   //   { id, label, match(location) => boolean, snapshot(document) }
   // snapshot 返回 null 表示当前页面不是该平台的解锁页；否则返回：
   //   {
@@ -262,9 +330,6 @@
   const REKONISE = {
     id: 'rekonise',
     label: 'Rekonise',
-    enabled() {
-      return Config.providers.rekonise !== false;
-    },
     match(loc) {
       return /^(www\.)?rekonise\.com$/i.test(loc.hostname);
     },
@@ -295,7 +360,7 @@
           steps.push({
             name: stepLabel(btn) || '步骤',
             state: done ? 'done' : loading ? 'loading' : 'pending',
-            action: clickable ? () => btn.click() : null,
+            action: clickable ? () => clickElement(btn) : null,
           });
           return;
         }
@@ -309,7 +374,7 @@
           steps.push({
             name: stepLabel(btn) || 'Sponsored',
             state: done ? 'done' : loading ? 'loading' : 'pending',
-            action: clickable ? () => btn.click() : null,
+            action: clickable ? () => clickElement(btn) : null,
           });
           return;
         }
@@ -323,7 +388,7 @@
           steps.push({
             name: 'Watch video',
             state: done ? 'done' : openBtn ? 'pending' : 'loading',
-            action: !done && openBtn ? () => openBtn.click() : null,
+            action: !done && openBtn ? () => clickElement(openBtn) : null,
           });
           return;
         }
@@ -339,7 +404,7 @@
         steps.push({
           name: stepLabel(btn) || 'Join email list',
           state: done ? 'done' : loading ? 'loading' : 'pending',
-          action: clickable ? () => btn.click() : null,
+          action: clickable ? () => clickElement(btn) : null,
         });
       });
 
@@ -355,7 +420,7 @@
         waitMessage,
         result,
         canUnlock: allDone && !!cta && !cta.disabled,
-        unlock: () => cta.click(),
+        unlock: () => clickElement(cta),
       };
     },
   };
@@ -480,9 +545,6 @@
     return {
       id: 'linkvertise',
       label: 'Linkvertise',
-      enabled() {
-        return Config.providers.linkvertise !== false && Config.linkvertise.useLocal !== false;
-      },
       match(loc) {
         return !!parse(loc);
       },
@@ -541,20 +603,18 @@
     const host = String(loc.hostname || '').toLowerCase();
     const path = String(loc.pathname || '');
     if (/^(www\.)?linkvertise\.com$/i.test(host)) {
-      if (!Config.providers.linkvertise || Config.linkvertise.useLocal !== false) return null;
+      if (Config.linkvertise.useLocal !== false) return null;
       if (!/^\/(?:access\/)?\d+\/[^/]+\/?$/.test(path)) return null;
       return { key: 'linkvertise', label: 'Linkvertise' };
     }
     if (host === 'work.ink' || host === 'www.work.ink') {
-      if (!Config.providers.workink || /^\/token(\/|$)/i.test(path)) return null;
+      if (/^\/token(\/|$)/i.test(path)) return null;
       return { key: 'workink', label: 'Work.ink' };
     }
     if (/(^|\.)(lootlabs\.gg|loot-link\.com|loot-links\.com|lootlinks\.co|lootlink\.com|lootdest\.org|lootdest\.com|loot-labs\.com)$/i.test(host)) {
-      if (!Config.providers.lootlabs) return null;
       return { key: 'lootlabs', label: 'LootLabs' };
     }
     if (/(^|\.)(cuty\.io|cety\.app|cuttty\.com|lockr\.(so|net|to)|link-unlock\.com)$/i.test(host)) {
-      if (!Config.providers.others) return null;
       return { key: 'others', label: host.replace(/^www\./i, '') };
     }
     return null;
@@ -734,7 +794,134 @@
     },
   };
 
-  const PROVIDERS = [REKONISE, LINKVERTISE, REMOTE];
+  function makeHumanProvider() {
+    const ACTION_RE = /^(?:continue|continue to destination|continue to link|continue to download|continue to content|continue to unlock|next|next step|proceed|unlock|unlock now|unlock content|unlock link|get link|get content|get download|get link now|generate link|claim|claim link|claim now|access content|click here to continue|click to continue|click here|click to unlock|go to link|go to destination|open link|skip ad|skip|verify|verify now|confirm|i'?m not a robot|im not a robot|watch ad|watch video|start download|继续|继续前往|下一步|解锁|获取链接|领取|点击继续|跳过广告|跳过|验证|确认|观看视频)(?:\s*\(\d+\))?$/i;
+    const EXCLUDE_SELECTOR = 'nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"], [aria-hidden="true"], [id*="cookie"], [class*="cookie"], [id*="consent"], [class*="consent"], #universal-auto-unlock-panel';
+    const humanState = { key: '', clicked: new WeakSet(), done: [] };
+
+    function matchKnownHost(loc) {
+      const host = String(loc.hostname || '').toLowerCase();
+      return /(^|\.)(linkvertise\.com|work\.ink|lootlabs\.gg|loot-link\.com|loot-links\.com|lootlinks\.co|lootlink\.com|lootdest\.org|lootdest\.com|loot-labs\.com|cuty\.io|cety\.app|cuttty\.com|lockr\.so|lockr\.net|lockr\.to|link-unlock\.com)$/i.test(host);
+    }
+
+    function labelFor(loc) {
+      const host = String(loc.hostname || '').replace(/^www\./i, '').toLowerCase();
+      if (/linkvertise\.com$/.test(host)) return 'Linkvertise';
+      if (/work\.ink$/.test(host)) return 'Work.ink';
+      if (/loot/.test(host)) return 'LootLabs';
+      return host;
+    }
+
+    function elementText(el) {
+      let raw = '';
+      try {
+        raw = el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '';
+      } catch (e) { /* ignore */ }
+      return String(raw)
+        .replace(/\s+/g, ' ')
+        .replace(/[»›→➜▸]+$/g, '')
+        .replace(/^[«‹←]+/g, '')
+        .trim();
+    }
+
+    function isVisible(el) {
+      let rect;
+      try { rect = el.getBoundingClientRect(); } catch (e) { return false; }
+      if (!rect || rect.width < 4 || rect.height < 4) return false;
+      const win = el.ownerDocument && el.ownerDocument.defaultView;
+      if (win && typeof win.getComputedStyle === 'function') {
+        try {
+          const cs = win.getComputedStyle(el);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' ||
+            Number(cs.opacity) === 0 || cs.pointerEvents === 'none')) return false;
+        } catch (e) { /* ignore */ }
+      }
+      return true;
+    }
+
+    function collectDocs(doc) {
+      const docs = [];
+      const walk = (d, depth) => {
+        if (!d || depth > 2 || docs.indexOf(d) !== -1) return;
+        docs.push(d);
+        let frames;
+        try { frames = d.querySelectorAll('iframe'); } catch (e) { return; }
+        for (let i = 0; i < frames.length && i < 20; i++) {
+          let sub = null;
+          try { sub = frames[i].contentDocument; } catch (e) { /* cross-origin */ }
+          if (sub) walk(sub, depth + 1);
+        }
+      };
+      walk(doc, 0);
+      return docs;
+    }
+
+    function findCandidate(doc) {
+      let best = null;
+      collectDocs(doc).forEach((d) => {
+        let els;
+        try {
+          els = d.querySelectorAll('button, [role="button"], a, input[type="button"], input[type="submit"]');
+        } catch (e) { return; }
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i];
+          if (humanState.clicked.has(el)) continue;
+          if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+          const text = elementText(el);
+          if (!text || text.length > 48 || !ACTION_RE.test(text)) continue;
+          try { if (el.closest(EXCLUDE_SELECTOR)) continue; } catch (e) { /* ignore */ }
+          if (!isVisible(el)) continue;
+          const score = (el.tagName === 'BUTTON' ? 10 : 0) + (el.closest('main, [role="main"]') ? 3 : 0);
+          if (!best || score > best.score) best = { el: el, label: text, score: score };
+        }
+      });
+      return best;
+    }
+
+    return {
+      id: 'human',
+      label: '拟人解锁',
+      labelFor: labelFor,
+      match: matchKnownHost,
+      snapshot(doc) {
+        const key = location.href;
+        if (humanState.key !== key) {
+          humanState.key = key;
+          humanState.clicked = new WeakSet();
+          humanState.done = [];
+        }
+        const found = findCandidate(doc);
+        const steps = humanState.done.map((name) => ({ name: name, state: 'done' }));
+        if (found) {
+          const label = found.label;
+          steps.push({
+            name: label,
+            state: 'pending',
+            action: () => {
+              humanState.clicked.add(found.el);
+              humanState.done.push(label);
+              return clickElement(found.el);
+            },
+          });
+        } else {
+          steps.push({
+            name: humanState.done.length ? '等待下一步…' : '查找页面按钮…',
+            state: 'loading',
+          });
+        }
+        return {
+          steps: steps,
+          canUnlock: false,
+          unlock: null,
+          waitMessage: found ? '' : '手动模式：等待页面出现可操作按钮（遇到验证码或广告倒计时请稍候）。',
+        };
+      },
+    };
+  }
+
+  const HUMAN = makeHumanProvider();
+  const AUTO_PROVIDERS = [REKONISE, LINKVERTISE, REMOTE];
+  const MANUAL_PROVIDERS = [REKONISE, HUMAN];
 
   // ---------- 状态面板 ----------
 
@@ -763,7 +950,7 @@
 
     const title = document.createElement('strong');
     title.dataset.title = '';
-    title.textContent = (state.providerLabel || '') + ' 自动解锁';
+    title.textContent = (state.providerLabel || '') + (isManualMode() ? ' 解锁助手' : ' 自动解锁');
     title.style.cssText = 'font-size:13px;font-weight:600;flex:1 1 auto';
 
     const badge = document.createElement('span');
@@ -826,7 +1013,7 @@
     const stepsEl = panel.querySelector('[data-steps]');
     const linksEl = panel.querySelector('[data-links]');
 
-    title.textContent = (state.providerLabel || '') + ' 自动解锁';
+    title.textContent = (state.providerLabel || '') + (isManualMode() ? ' 解锁助手' : ' 自动解锁');
     badge.textContent = state.unlockDone ? '已解锁' : state.doneCount + '/' + state.total;
     badge.style.color = state.unlockDone ? '#4ade80' : '#a1a1aa';
     status.textContent = state.status;
@@ -902,6 +1089,7 @@
     state.result = null;
     state.links = [];
     state.lastClickAt = 0;
+    state.busy = false;
     state.unlockClicks = 0;
     state.unlockClickedAt = 0;
     state.unlockInFlight = false;
@@ -924,13 +1112,15 @@
     state.total = 0;
     state.result = null;
     state.links = [];
+    state.busy = false;
     state.panel = null;
     state.lastRenderKey = '';
   }
 
   function tick() {
     const now = Date.now();
-    const provider = PROVIDERS.find((p) => {
+    const providers = isManualMode() ? MANUAL_PROVIDERS : AUTO_PROVIDERS;
+    const provider = providers.find((p) => {
       try { return (!p.enabled || p.enabled()) && p.match(location); } catch (e) { return false; }
     });
     const providerLabel = provider ? (provider.labelFor ? provider.labelFor(location) : provider.label) : '';
@@ -980,6 +1170,11 @@
       return;
     }
 
+    if (state.busy) {
+      render();
+      return;
+    }
+
     if (state.unlockInFlight) {
       if (now - state.unlockClickedAt > UNLOCK_TIMEOUT_MS) {
         state.unlockInFlight = false;
@@ -1009,8 +1204,20 @@
         render();
         return;
       }
+      const result = nextStep.action();
+      if (result && typeof result.then === 'function') {
+        state.busy = true;
+        state.status = '正在操作：' + nextStep.name + '…';
+        render();
+        const finish = () => {
+          state.busy = false;
+          state.lastClickAt = Date.now();
+          render();
+        };
+        result.then(finish, finish);
+        return;
+      }
       state.lastClickAt = now;
-      nextStep.action();
       if (!state.unlockDone) state.status = '已点击：' + nextStep.name + '，等待页面验证…';
       render();
       return;
@@ -1030,7 +1237,20 @@
       state.unlockClicks += 1;
       state.unlockClickedAt = now;
       state.unlockInFlight = true;
-      snap.unlock();
+      const unlockResult = snap.unlock();
+      if (unlockResult && typeof unlockResult.then === 'function') {
+        state.busy = true;
+        state.status = state.unlockClicks > 1 ? '正在重试解锁…' : '全部步骤已完成，正在解锁…';
+        render();
+        const finishUnlock = () => {
+          state.busy = false;
+          state.unlockClickedAt = Date.now();
+          state.lastClickAt = Date.now();
+          render();
+        };
+        unlockResult.then(finishUnlock, finishUnlock);
+        return;
+      }
       if (!state.unlockDone) {
         state.status = state.unlockClicks > 1 ? '正在重试解锁…' : '全部步骤已完成，正在解锁…';
       }
@@ -1043,7 +1263,7 @@
         ? '进度 ' + state.doneCount + '/' + state.total + '，等待解锁按钮可用…'
         : '进度 ' + state.doneCount + '/' + state.total + '，等待下一步可用…';
     } else {
-      state.status = '等待解锁步骤加载…';
+      state.status = snap.waitMessage || '等待解锁步骤加载…';
     }
     render();
   }
