@@ -31,6 +31,8 @@
 // @grant        GM.xmlHttpRequest
 // @connect      127.0.0.1
 // @connect      localhost
+// @downloadURL  https://raw.githubusercontent.com/Night5449791/YetAnotherUselessSlop/main/userjs/universal-auto-unlock.user.js
+// @updateURL    https://raw.githubusercontent.com/Night5449791/YetAnotherUselessSlop/main/userjs/universal-auto-unlock.user.js
 // ==/UserScript==
 
 const LANG = (function () {
