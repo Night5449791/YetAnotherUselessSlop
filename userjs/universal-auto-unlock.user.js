@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Universal Auto Unlock
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
-// @version      2.5.4
+// @version      2.5.6
 // @description  自动完成受支持的解锁页（Work.ink、Linkvertise、LootLabs 等）。
 // @author       Night5449791
 // @license      MIT
@@ -47,18 +47,24 @@ const LANG = ((typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindo
 const CONFIG = {
   wait: 0, // normal wait, in seconds, before requesting the bypass
   interval: 500, // how often to check the result when the page is slow (raise to 1000 or 2000)
+
   Patch_UI_Detections: false, // true hides the work.ink client-side bypass UI
   // work.ink checks whether the UI exists. It now lives in a closed shadow root, so it is harder to see.
   // If that is not enough, set this to true and the UI is not shown in detectable areas.
+
   REFParamtr: "UAU_IDENTIFIER",
   verbose_Api: true,
+
   RUN_IN_VMS: false, // It is not designed for complex virtual machines
   // such as the one used by Red-Square LootLabs; however
   // it does manage to bypass some simple... less robust sandboxes. 
   // It should be noted that this option allows this script to run within all sandboxes/VMs, which may potentially make it more detectable.
   // The userscript requests the payload from your browser. That avoids the LootLabs and work.ink IP check.
+
   LootLabs: true,
   WorkInk: true,
+  localLinkvertise: true,
+
   // DO NOT CHANGE
   UVersion: "V3.5 MODIFIED",
   CS_Workink_HST: "https://work-direct.ink"
@@ -980,6 +986,39 @@ if (CONFIG.LootLabs && location.href.includes("/s?")) {
     pendingCaptchaSrc = null;
   const gmXhr = typeof GM !== "undefined" && GM.xmlHttpRequest ? GM.xmlHttpRequest.bind(GM) : typeof GM_xmlhttpRequest !== "undefined" ? GM_xmlhttpRequest : null;
 
+  // LootLabs anti-adblock gate: remove its modal and any element pointing at block.png.
+  function removeAdblockGate() {
+    const RELOAD = /document\.location\.reload\(\)/i;
+    const walk = (root) => {
+      if (!root || !root.querySelectorAll) return;
+      let els;
+      try { els = root.querySelectorAll('*'); } catch (e) { return; }
+      for (const el of els) {
+        const ownText = Array.prototype.filter.call(el.childNodes || [], (n) => n.nodeType === 3)
+          .map((n) => n.nodeValue || "").join(" ");
+        const hasReload = RELOAD.test(el.getAttribute("onclick") || "") ||
+          (el.getAttribute("class") || "").toLowerCase() === "reload";
+        const img = el.tagName === "IMG" ? el : el.querySelector && el.querySelector('img[src*="block.png"]');
+        if ((img && /block\.png/i.test(img.getAttribute("src") || "")) ||
+            (hasReload && (/disable your adblocker/i.test(ownText) || /please disable/i.test(el.textContent || "")))) {
+          el.remove();
+        }
+      }
+      let frames;
+      try { frames = root.querySelectorAll('iframe'); } catch (e) { return; }
+      for (const frame of frames) {
+        let doc;
+        try { doc = frame.contentDocument; } catch (e) { continue; }
+        if (doc) walk(doc);
+      }
+    };
+    walk(document);
+  }
+  new MutationObserver(removeAdblockGate).observe(document.documentElement || document, {
+    childList: true, subtree: true, attributes: true, attributeFilter: ["style", "class", "src", "onclick"]
+  });
+  removeAdblockGate();
+
   function xorDecrypt(b64, keyLen) {
     keyLen = keyLen || 0x5;
     try {
@@ -1847,6 +1886,156 @@ if (location.href.includes("red-square") || location.href.includes("kys.linkvert
 
 
 
+
+// Local Linkvertise GraphQL auto-complete (no remote service).
+if (CONFIG.localLinkvertise !== false) {
+  (function () {
+    const GQL_URL = 'https://publisher.linkvertise.com/graphql';
+    const Q_CONTENT = [
+      'query getContent($identifier: PublicLinkIdentificationInput!) {',
+      '  getContent(input: $identifier) {',
+      '    ... on ContentAccessTaskSet { __typename tasks { __typename id ... on WaitTask { status adsTotal } ... on AdTask { status adIndex adsTotal } ... on PremiumTask { status } } }',
+      '    ... on DetailPageTargetData { type url paste }',
+      '  }',
+      '}',
+    ].join('\n');
+    const Q_COMPLETE = [
+      'mutation completeTask($identifier: PublicLinkIdentificationInput!, $task_id: String!, $task_args: TaskArgument) {',
+      '  completeTask(input: $identifier, task_id: $task_id, task_args: $task_args) {',
+      '    id ... on AdTask { __typename status } ... on WaitTask { __typename status } ... on PremiumTask { __typename status }',
+      '  }',
+      '}',
+    ].join('\n');
+
+    function parse(loc) {
+      if (!/^(www\.)?linkvertise\.com$/i.test(loc.hostname)) return null;
+      const m = (loc.pathname || '').match(/^\/(?:access\/)?(\d+)\/([^/]+)\/?$/);
+      if (!m) return null;
+      return { userId: m[1], slug: decodeURIComponent(m[2]) };
+    }
+
+    function gql(operationName, query, variables, endpoint) {
+      const doFetch = unsafeWindow && typeof unsafeWindow.fetch === 'function'
+        ? unsafeWindow.fetch.bind(unsafeWindow) : fetch;
+      return doFetch(endpoint || gqlEndpoint, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ operationName, query, variables }),
+      }).then((res) => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }).then((json) => {
+        if (json && json.errors && json.errors.length) throw new Error(json.errors[0].message || 'GraphQL error');
+        return json && json.data;
+      });
+    }
+
+    function uid() {
+      try { return crypto.randomUUID().replace(/-/g, '').slice(0, 16); }
+      catch (e) { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
+    }
+
+    function showStatus(text) {
+      let box = document.getElementById('uau-lv-status');
+      if (!box) {
+        box = document.createElement('div');
+        box.id = 'uau-lv-status';
+        box.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:2147483647;max-width:300px;padding:8px 12px;border-radius:10px;background:#18181b;color:#f4f4f5;border:1px solid #3f3f46;font:12px/1.5 system-ui,sans-serif;overflow-wrap:anywhere';
+        (document.body || document.documentElement).appendChild(box);
+      }
+      box.setAttribute('role', 'status');
+      box.textContent = text;
+    }
+
+    const seenEndpoints = new Set();
+    let gqlEndpoint = GQL_URL;
+    const noteEndpoint = (url) => {
+      if (typeof url !== 'string' || !/graphql/i.test(url)) return;
+      let abs;
+      try { abs = new URL(url, location.href).href; } catch (e) { return; }
+      if (!/^https?:\/\//i.test(abs) || abs === GQL_URL || seenEndpoints.has(abs)) return;
+      seenEndpoints.add(abs);
+      gqlEndpoint = abs;
+    };
+    const origFetch = unsafeWindow.fetch;
+    if (typeof origFetch === 'function') {
+      unsafeWindow.fetch = function (input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        noteEndpoint(url);
+        if (init && typeof init.body === 'string') {
+          try {
+            const parsedBody = JSON.parse(init.body);
+            if (parsedBody && /getContent|completeTask/i.test(parsedBody.query || '')) noteEndpoint('/graphql');
+          } catch (e) {}
+        }
+        return origFetch.apply(this, arguments);
+      };
+    }
+    const origOpen = unsafeWindow.XMLHttpRequest.prototype.open;
+    if (typeof origOpen === 'function') {
+      unsafeWindow.XMLHttpRequest.prototype.open = function (method, url) {
+        noteEndpoint(url);
+        return origOpen.apply(this, arguments);
+      };
+    }
+
+    async function run(parsed) {
+      const ident = { userIdAndUrl: { user_id: parsed.userId, url: parsed.slug } };
+      let failures = 0;
+      while (parse(location) && location.pathname + location.search === (window.__uauLvKey || '')) {
+        try {
+          const data = await gql('getContent', Q_CONTENT, { identifier: ident }, gqlEndpoint);
+          const content = data && data.getContent;
+          if (!content) throw new Error('empty response');
+          if (content.url || content.paste) {
+            showStatus(LANG('Unlocked, opening destination...', '已解锁，正在打开目标链接…'));
+            const result = content.type === 'TEXT' || (!content.url && content.paste)
+              ? String(content.paste || '') : String(content.url);
+            if (/^https?:\/\//i.test(result)) {
+              location.replace(result);
+            } else {
+              showStatus(result);
+            }
+            return;
+          }
+          const tasks = Array.isArray(content.tasks) ? content.tasks : [];
+          const task = tasks.find((t) => t && t.status === 'IN_PROGRESS' && (t.__typename === 'AdTask' || t.__typename === 'WaitTask'));
+          if (task) {
+            const label = task.__typename === 'AdTask'
+              ? 'ad ' + (task.adIndex || '?') + '/' + (task.adsTotal || '?') : 'wait';
+            showStatus(LANG('Completing ', '正在完成 ') + label + '…');
+            const res = await gql('completeTask', Q_COMPLETE, {
+              identifier: ident, task_id: task.id, task_args: { action_id: uid() },
+            }, gqlEndpoint);
+            const done = res && res.completeTask;
+            if (!done || done.status !== 'DONE') throw new Error('task not done');
+          } else {
+            await new Promise((r) => setTimeout(r, 600));
+          }
+          failures = 0;
+        } catch (err) {
+          failures += 1;
+          showStatus(LANG('GraphQL error: ', 'GraphQL 错误：') + (err && err.message ? err.message : 'unknown') +
+            ' (' + failures + '/5)');
+          if (failures >= 5) return;
+          await new Promise((r) => setTimeout(r, 1200 * failures));
+        }
+      }
+    }
+
+    const parsed = parse(location);
+    if (parsed) {
+      try {
+        for (const entry of performance.getEntriesByType('resource')) {
+          if (entry.name && /graphql/i.test(entry.name)) noteEndpoint(entry.name);
+        }
+      } catch (e) { /* ignore */ }
+      window.__uauLvKey = location.pathname + location.search;
+      run(parsed);
+    }
+  })();
+}
 
 (function () {
   'use strict';
