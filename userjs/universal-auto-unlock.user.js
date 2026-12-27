@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Universal Auto Unlock
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
-// @version      2.5.0
+// @version      2.5.1
 // @description  自动完成受支持的解锁页（Work.ink、Linkvertise、LootLabs 等）。
 // @author       Night5449791
 // @license      MIT
