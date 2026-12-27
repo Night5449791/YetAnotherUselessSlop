@@ -3,7 +3,7 @@
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
 // @version      2.5.0
 // @description  自动完成受支持的解锁页（Work.ink、Linkvertise、LootLabs 等）。
-// @author       Night5449791 (based on upstream work by A.J Yates)
+// @author       Night5449791
 // @license      MIT
 // @run-at       document-start
 // @match        *://linkvertise.com/*
@@ -13,6 +13,8 @@
 // @match        *://cety.app/*
 // @match        *://cuttty.com/*
 // @match        *://work.ink/*
+// @match        *://red-square.space/vm/Z*
+// @match        *://kys.linkvertise.lol/vm/Z*
 // @match        *://lockr.so/*
 // @match        *://lockr.net/*
 // @match        *://lockr.to/*
@@ -27,6 +29,8 @@
 // @grant        GM_deleteValue
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
+// @connect      127.0.0.1
+// @connect      localhost
 // ==/UserScript==
 
 const LANG = (function () {
@@ -55,7 +59,7 @@ const CONFIG = {
   LootLabs: true,
   WorkInk: true,
   // DO NOT CHANGE
-  UVersion: "V3.6.2",
+  UVersion: "V3.5 MODIFIED",
   CS_Workink_HST: "https://work-direct.ink"
 };
 
@@ -1497,6 +1501,347 @@ if (CONFIG.LootLabs && location.href.includes("/s?")) {
   }
   return
 }
+if (location.href.includes("red-square") || location.href.includes("kys.linkvertise")){
+  (function() {
+      const TARGET = '/api/v1/securityFileID';
+      const API_BASE = 'http://de1.bot-hosting.cloud:25742';
+      const BYPASS_ENDPOINT = '/api/brick/BypassVM';
+
+      const BRIDGE_ID = 'r' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      const BRIDGE_REQ = BRIDGE_ID + 'q';
+      const BRIDGE_RES = BRIDGE_ID + 's';
+      const ERR_FLAG = '\u0000E:';
+      const END_FLAG = '\u0000X';
+
+      const gmRequest = (typeof GM !== 'undefined' && GM.xmlHttpRequest)
+          ? GM.xmlHttpRequest.bind(GM)
+          : (typeof GM_xmlhttpRequest !== 'undefined' ? GM_xmlhttpRequest : null);
+
+      const fireBridge = function (name, detail) {
+          try {
+              const bridgeEvent = document.createEvent('CustomEvent');
+              bridgeEvent.initCustomEvent(name, false, false, detail);
+              document.dispatchEvent(bridgeEvent);
+          } catch (e) {}
+      };
+
+      const requestStream = function (url) {
+          if (!gmRequest) {
+              fireBridge(BRIDGE_RES, ERR_FLAG + 'GM.xmlHttpRequest unavailable');
+              return;
+          }
+          let consumed = 0;
+          let done = false;
+          const emit = function (text) {
+              if (text.length <= consumed) return;
+              const chunk = text.slice(consumed);
+              consumed = text.length;
+              fireBridge(BRIDGE_RES, chunk);
+          };
+          gmRequest({
+              method: 'GET',
+              url: url,
+              headers: { 'Accept': 'text/event-stream' },
+              onprogress: function (res) {
+                  emit(res.responseText || '');
+              },
+              onload: function (res) {
+                  if (done) return;
+                  done = true;
+                  if (res.status >= 400 && consumed === 0) {
+                      fireBridge(BRIDGE_RES, ERR_FLAG + 'HTTP ' + res.status);
+                      return;
+                  }
+                  emit(res.responseText || '');
+                  fireBridge(BRIDGE_RES, END_FLAG);
+              },
+              onerror: function () {
+                  if (done) return;
+                  done = true;
+                  fireBridge(BRIDGE_RES, ERR_FLAG + 'Request failed');
+              },
+              ontimeout: function () {
+                  if (done) return;
+                  done = true;
+                  fireBridge(BRIDGE_RES, ERR_FLAG + 'Request timeout');
+              },
+              onabort: function () {
+                  if (done) return;
+                  done = true;
+                  fireBridge(BRIDGE_RES, ERR_FLAG + 'Request aborted');
+              }
+          });
+      };
+
+      let bridgeStarted = false;
+      document.addEventListener(BRIDGE_REQ, function (bridgeEvent) {
+          if (bridgeStarted) return;
+          bridgeStarted = true;
+          requestStream(String(bridgeEvent.detail || ''));
+      });
+
+      const injectedCode = `
+    (function() {
+        const API_BASE = '${API_BASE}';
+        const ENDPOINT = '${BYPASS_ENDPOINT}';
+        const BRIDGE_REQ = '${BRIDGE_REQ}';
+        const BRIDGE_RES = '${BRIDGE_RES}';
+
+        const container = document.createElement('div');
+        container.id = 't-notif-container';
+        Object.assign(container.style, {
+            position: 'fixed', bottom: '20px', right: '20px', zIndex: '2147483647',
+            display: 'flex', flexDirection: 'column-reverse', gap: '6px',
+            pointerEvents: 'none', fontFamily: 'Gotham, "Segoe UI", Roboto, sans-serif',
+            maxHeight: '70vh', overflow: 'hidden'
+        });
+        document.documentElement.appendChild(container);
+
+        const style = document.createElement('style');
+        style.textContent = \`
+            .t-toast {
+                background: rgba(28, 28, 30, 0.92); color: #fff; border-radius: 10px;
+                padding: 10px 14px 10px 44px; min-width: 260px; max-width: 360px;
+                box-shadow: 0 6px 20px rgba(0,0,0,0.4); position: relative;
+                opacity: 0; transform: translateX(30px) scale(0.96);
+                transition: all 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+                pointer-events: auto; backdrop-filter: blur(6px);
+                flex-shrink: 0;
+            }
+            .t-toast.show { opacity: 1; transform: translateX(0) scale(1); }
+            .t-toast .t-icon {
+                position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+                width: 22px; height: 22px; border-radius: 6px; background: #00a2ff;
+                display: flex; align-items: center; justify-content: center;
+                font-weight: bold; font-size: 13px;
+            }
+            .t-toast.error .t-icon { background: #ff3b30; }
+            .t-toast.done .t-icon { background: #34c759; }
+            .t-toast.provider .t-icon { background: #ff9500; }
+            .t-toast .t-title { font-weight: 600; font-size: 13px; margin: 0 0 2px 0; }
+            .t-toast .t-info { font-size: 12px; opacity: 0.85; margin: 0; line-height: 1.3; }
+            .t-toast .t-progress {
+                position: absolute; bottom: 0; left: 0; height: 2px;
+                background: #00a2ff; border-radius: 0 0 10px 10px; width: 0%;
+                transition: width 0.3s linear;
+            }
+            .t-toast.done .t-progress { background: #34c759; }
+            .t-toast.error .t-progress { background: #ff3b30; }
+            .t-toast.provider .t-progress { background: #ff9500; }
+            .t-toast.sticky { opacity: 1 !important; }
+        \`;
+        document.documentElement.appendChild(style);
+
+        const activeToasts = [];
+        const MAX_VISIBLE = 5;
+
+        function isImportant(status) {
+            if (!status) return false;
+            const s = status.toLowerCase();
+            return s === 'error' || s === 'done' || s.includes('provider') || s.includes('bypass');
+        }
+
+        function showToast(status, info, dest, duration = 2000) {
+            const important = isImportant(status);
+            const toast = document.createElement('div');
+            toast.className = 't-toast' + (important ? ' sticky' : '');
+            if (status === 'error') toast.classList.add('error');
+            if (status === 'done') toast.classList.add('done');
+            if ((status || '').toLowerCase().includes('provider') || (status || '').toLowerCase().includes('bypass')) {
+                toast.classList.add('provider');
+            }
+
+            const iconText = status === 'done' ? '✓' : status === 'error' ? '!' : 'R';
+            toast.innerHTML = \`
+                <div class="t-icon">\${iconText}</div>
+                <div class="t-title">\${(status || 'info').replace(/_/g, ' ')}</div>
+                <div class="t-info">\${info || ''}\${dest ? '<br><b>Dest:</b> ' + dest : ''}</div>
+                \${important ? '' : '<div class="t-progress"></div>'}
+            \`;
+
+            container.appendChild(toast);
+            activeToasts.push(toast);
+
+            while (activeToasts.length > MAX_VISIBLE) {
+                const old = activeToasts.shift();
+                if (old && !old.classList.contains('sticky')) {
+                    old.classList.remove('show');
+                    setTimeout(() => old.remove(), 300);
+                }
+            }
+
+            requestAnimationFrame(() => toast.classList.add('show'));
+
+            if (!important) {
+                const bar = toast.querySelector('.t-progress');
+                const start = Date.now();
+                const tick = () => {
+                    const p = Math.min(100, ((Date.now() - start) / duration) * 100);
+                    if (bar) bar.style.width = p + '%';
+                    if (p < 100) requestAnimationFrame(tick);
+                };
+                tick();
+                setTimeout(() => {
+                    toast.classList.remove('show');
+                    setTimeout(() => {
+                        toast.remove();
+                        const i = activeToasts.indexOf(toast);
+                        if (i > -1) activeToasts.splice(i, 1);
+                    }, 300);
+                }, duration);
+            }
+
+            return toast;
+        }
+
+        async function startBypass() {
+            const vmUrl = localStorage.getItem('LAST_VM_URL_PRINCIPAL');
+            if (!vmUrl) {
+                showToast('error', LANG('Invalid VM Url!', '无效的 VM 链接！'), '', 0);
+                return;
+            }
+            const url = API_BASE + ENDPOINT + '?url=' + encodeURIComponent(vmUrl);
+            let buffer = '';
+            let redirected = false;
+
+            const handleData = (jsonStr) => {
+                if (!jsonStr || jsonStr === '[DONE]') return;
+                let msg;
+                try { msg = JSON.parse(jsonStr); } catch { return; }
+
+                const status = msg.status || 'info';
+                const info = msg.info || '';
+                const dest = msg.dest || '';
+
+                if (dest && status.toLowerCase() !== 'error') {
+                    redirected = true;
+                    showToast('done', LANG('Redirecting...', '正在跳转…'), dest, 0);
+                    setTimeout(() => {
+                        try { location.href = dest; } catch(e) {}
+                    }, 800);
+                    return;
+                }
+
+                let dur = 3500;
+                if (status.includes('Hijacking') || status === 'Provider_Bypass') dur = 8000;
+                if (status === 'done') dur = 0;
+                if (status === 'error') dur = 0;
+
+                showToast(status, info, dest, dur);
+            };
+
+            const handleChunk = (chunk) => {
+                buffer += chunk;
+                const parts = buffer.split(/\\n\\n+/);
+                buffer = parts.pop() || '';
+                for (const part of parts) {
+                    const line = part.trim();
+                    if (!line.startsWith('data')) continue;
+                    handleData(line.replace(/^data\\s*:\\s*/, '').trim());
+                }
+            };
+
+            const ERR_FLAG = '\\u0000E:';
+            const END_FLAG = '\\u0000X';
+
+            document.addEventListener(BRIDGE_RES, (bridgeEvent) => {
+                const payload = String(bridgeEvent.detail == null ? '' : bridgeEvent.detail);
+                if (payload === END_FLAG) return;
+                if (payload.indexOf(ERR_FLAG) === 0) {
+                    if (redirected) return;
+                    showToast('error', LANG('Error: ', '错误：') + payload.slice(ERR_FLAG.length), '', 0);
+                    return;
+                }
+                handleChunk(payload);
+            }, true);
+
+            const requestEvent = document.createEvent('CustomEvent');
+            requestEvent.initCustomEvent(BRIDGE_REQ, false, false, url);
+            document.dispatchEvent(requestEvent);
+        }
+
+
+        const blockNav = () => {
+            const noop = () => console.warn('[BLOCKED]');
+            try {
+                Object.defineProperty(location, 'reload', { value: noop, writable: false, configurable: false });
+                Object.defineProperty(location, 'assign', { value: noop, writable: false, configurable: false });
+                Object.defineProperty(location, 'replace', { value: noop, writable: false, configurable: false });
+            } catch(e) {}
+            window.onbeforeunload = () => true;
+            document.addEventListener('click', e => {
+                const a = e.target.closest('a');
+                if (a && a.href && !a.href.startsWith('javascript:')) e.preventDefault();
+            }, true);
+        };
+        blockNav();
+
+        startBypass();
+    })();
+  `;
+
+      const blob = new Blob([injectedCode], { type: 'application/javascript' });
+      const blobUrl = URL.createObjectURL(blob);
+
+      function modifyResponse(text) {
+          try {
+              const data = JSON.parse(text);
+              if (data && typeof data === 'object') {
+                  data.VM_Version = blobUrl;
+                  if (data.data && typeof data.data === 'object') data.data.VM_Version = blobUrl;
+                  if (data.result && typeof data.result === 'object') data.result.VM_Version = blobUrl;
+              }
+              return JSON.stringify(data);
+          } catch {
+              return text;
+          }
+      }
+
+      const origFetch = unsafeWindow.fetch;
+      unsafeWindow.fetch = async function(input, init) {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          const res = await origFetch.apply(this, arguments);
+          if (url.includes(TARGET)) {
+              const clone = res.clone();
+              const text = await clone.text();
+              const modified = modifyResponse(text);
+              return new Response(modified, {
+                  status: res.status,
+                  statusText: res.statusText,
+                  headers: res.headers
+              });
+          }
+          return res;
+      };
+
+      const origOpen = unsafeWindow.XMLHttpRequest.prototype.open;
+      const origSend = unsafeWindow.XMLHttpRequest.prototype.send;
+      unsafeWindow.XMLHttpRequest.prototype.open = function(method, url) {
+          this._url = url;
+          return origOpen.apply(this, arguments);
+      };
+      unsafeWindow.XMLHttpRequest.prototype.send = function(body) {
+          const xhr = this;
+          const url = xhr._url || '';
+          if (url.includes(TARGET)) {
+              const origOnReady = xhr.onreadystatechange;
+              xhr.onreadystatechange = function() {
+                  if (xhr.readyState === 4 && xhr.status === 200) {
+                      try {
+                          const modified = modifyResponse(xhr.responseText);
+                          Object.defineProperty(xhr, 'responseText', { value: modified });
+                          Object.defineProperty(xhr, 'response', { value: modified });
+                      } catch(e) {}
+                  }
+                  if (origOnReady) origOnReady.apply(this, arguments);
+              };
+          }
+          return origSend.apply(this, arguments);
+      };
+  })();
+  return;
+}
+
 
 
 

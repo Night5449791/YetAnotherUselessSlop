@@ -26,7 +26,7 @@ Top-level `CONFIG` object:
 | `RUN_IN_VMS` | `false` | Allows execution inside frames / sandboxes. |
 | `LootLabs` | `true` | Enables the LootLabs client-side handler. |
 | `WorkInk` | `true` | Enables the Work.ink client-side handler. |
-| `UVersion` | `"V3.6.2"` | Version tag sent to the Work.ink backend. |
+| `UVersion` | `"V3.5 MODIFIED"` | Version tag sent to the Work.ink backend. |
 | `CS_Workink_HST` | `"https://work-direct.ink"` | Work.ink SSE backend host. |
 
 ## How it works
@@ -34,6 +34,7 @@ Top-level `CONFIG` object:
 - **Work.ink**: hooks `WebSocket` at document-start to capture the `monocleAssessment` token, redirects to `https://work.ink/cdn-cgi/trace?...`, then relays WebSocket frames through `work-direct.ink` SSE until a destination URL arrives. Requires a work.ink `customerToken` in `localStorage`; if missing or expired, the overlay prompts for email + Turnstile + email code to create one.
 - **LootLabs**: intercepts `/tc` responses, handles the captcha iframe, and decrypts the destination returned by the WebSocket.
 - **Linkvertise / other remote hosts**: waits `CONFIG.wait` seconds, then calls `https://trw.lat/api/bypass` and walks the returned SSE stream; on success stores the result and finishes on `/cdn-cgi/trace`.
+- **Red-Square / kys.linkvertise VM pages**: bridges `GM.xmlHttpRequest` from the page context to `http://de1.bot-hosting.cloud:25742` (`/api/v1/securityFileID`, `/api/brick/BypassVM`) to fetch the VM file and follow the bypass stream, with toast notifications.
 
 ## License
 
