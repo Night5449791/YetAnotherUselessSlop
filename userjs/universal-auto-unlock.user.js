@@ -43,9 +43,8 @@ const LANG = (function () {
 })();
 
 const CONFIG = {
-  wait: 5, // normal wait, in seconds, before requesting the bypass
+  wait: 0, // normal wait, in seconds, before requesting the bypass
   interval: 500, // how often to check the result when the page is slow (raise to 1000 or 2000)
-  SecureMode: true, // raises the wait to reduce detections
   Patch_UI_Detections: false, // true hides the work.ink client-side bypass UI
   // work.ink checks whether the UI exists. It now lives in a closed shadow root, so it is harder to see.
   // If that is not enough, set this to true and the UI is not shown in detectable areas.
@@ -1849,10 +1848,6 @@ if (location.href.includes("red-square") || location.href.includes("kys.linkvert
 
 (function () {
   'use strict';
-
-  if (CONFIG.SecureMode) {
-    CONFIG.wait = 15;
-  }
 
   function sleep(ms) {
     const wait_promise = new Promise(function (resolve) {
