@@ -1,1274 +1,1784 @@
 // ==UserScript==
 // @name         Universal Auto Unlock
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
-// @version      2.4.0
-// @description  自动或拟人化完成受支持的解锁页（Rekonise、Linkvertise、LootLabs、Work.ink 等）。mode 为 'manual' 时像真人一样通过页面按钮逐步操作（不调用接口）；'auto' 为接口自动模式。
-// @match        https://rekonise.com/*
-// @match        https://www.rekonise.com/*
-// @match        https://linkvertise.com/*
-// @match        https://www.linkvertise.com/*
-// @match        *://work.ink/*
-// @match        *://*.work.ink/*
-// @match        *://lootlabs.gg/*
-// @match        *://*.lootlabs.gg/*
-// @match        *://loot-link.com/*
-// @match        *://*.loot-link.com/*
-// @match        *://loot-links.com/*
-// @match        *://*.loot-links.com/*
-// @match        *://lootlinks.co/*
-// @match        *://*.lootlinks.co/*
-// @match        *://lootlink.com/*
-// @match        *://*.lootlink.com/*
-// @match        *://lootdest.org/*
-// @match        *://*.lootdest.org/*
-// @match        *://lootdest.com/*
-// @match        *://*.lootdest.com/*
-// @match        *://loot-labs.com/*
-// @match        *://*.loot-labs.com/*
+// @version      2.5.0
+// @description  自动完成受支持的解锁页（Work.ink、Linkvertise、LootLabs 等）。
+// @author       Night5449791 (based on upstream work by A.J Yates)
+// @license      MIT
+// @run-at       document-start
+// @match        *://linkvertise.com/*
+// @match        *://links.lootlabs.gg/*
 // @match        *://cuty.io/*
-// @match        *://*.cuty.io/*
+// @match        *://www.cuty.io/*
 // @match        *://cety.app/*
-// @match        *://*.cety.app/*
 // @match        *://cuttty.com/*
-// @match        *://*.cuttty.com/*
+// @match        *://work.ink/*
 // @match        *://lockr.so/*
-// @match        *://*.lockr.so/*
 // @match        *://lockr.net/*
-// @match        *://*.lockr.net/*
 // @match        *://lockr.to/*
-// @match        *://*.lockr.to/*
 // @match        *://link-unlock.com/*
-// @match        *://*.link-unlock.com/*
-// @run-at       document-idle
-// @grant        GM_openInTab
+// @match        *://trw.lat/cdn-cgi/trace
+// @exclude      *://tria.ge/*
+// @exclude      *://*.google.*/*
+// @exclude      *://work.ink/token/*
 // @grant        unsafeWindow
-// @noframes
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_deleteValue
+// @grant        GM_xmlhttpRequest
+// @grant        GM.xmlHttpRequest
 // ==/UserScript==
+
+const LANG = (function () {
+  const langs = [].concat(
+    typeof navigator !== "undefined" ? (navigator.languages || [navigator.language]) : [],
+    typeof navigator !== "undefined" ? [navigator.userLanguage, navigator.browserLanguage] : []
+  ).filter(Boolean).map(function (l) { return String(l).toLowerCase(); });
+  const zh = langs.some(function (l) { return /^zh\b|^cmn\b|^yue\b/.test(l); });
+  return function (en, cn) { return zh ? cn : en; };
+})();
+
+const CONFIG = {
+  wait: 5, // normal wait, in seconds, before requesting the bypass
+  interval: 500, // how often to check the result when the page is slow (raise to 1000 or 2000)
+  SecureMode: true, // raises the wait to reduce detections
+  Patch_UI_Detections: false, // true hides the work.ink client-side bypass UI
+  // work.ink checks whether the UI exists. It now lives in a closed shadow root, so it is harder to see.
+  // If that is not enough, set this to true and the UI is not shown in detectable areas.
+  REFParamtr: "UAU_IDENTIFIER",
+  verbose_Api: true,
+  RUN_IN_VMS: false, // It is not designed for complex virtual machines
+  // such as the one used by Red-Square LootLabs; however
+  // it does manage to bypass some simple... less robust sandboxes. 
+  // It should be noted that this option allows this script to run within all sandboxes/VMs, which may potentially make it more detectable.
+  // The userscript requests the payload from your browser. That avoids the LootLabs and work.ink IP check.
+  LootLabs: true,
+  WorkInk: true,
+  // DO NOT CHANGE
+  UVersion: "V3.6.2",
+  CS_Workink_HST: "https://work-direct.ink"
+};
+
+function vmRunner() {
+  // We're working on a Universal Bypass for VMs - MoonBrick (1529681311848075288) is the one who is going to do that
+  const ok = true
+}
+
+if (!CONFIG.RUN_IN_VMS) {
+  if (window.self !== window.top) {
+    return;
+  }
+
+} else {
+  vmRunner()
+}
+
+// Client-Side Bypasses
+
+if (CONFIG.WorkInk && location.hostname == "work.ink") {
+  // work.ink
+  const gmXhr = typeof GM !== "undefined" && GM.xmlHttpRequest ? GM.xmlHttpRequest.bind(GM) : typeof GM_xmlhttpRequest !== "undefined" ? GM_xmlhttpRequest : null,
+    NATIVE_WEBSOCKET = unsafeWindow.WebSocket,
+    TURNSTILE_SITEKEY = "0x4AAAAAAAJoXhmMXwq7jgK9",
+    FCHAIN_POPUP_WAIT_MS = 0x2710,
+    MODAL_CSS = {
+      overlay: "position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center;z-index:999999;font-family:\"Roboto Mono\",monospace;padding:20px",
+      box: "background:#1a1a1a;border:1px solid #3a3a3a;border-radius:12px;padding:30px;max-width:500px;width:100%;box-shadow:0 8px 32px rgba(0,0,0,0.8)",
+      title: "color:#fff;margin:0 0 10px;font-size:1.3em;letter-spacing:1px",
+      desc: "color:#aaa;margin:0 0 20px;font-size:0.95em;line-height:1.6",
+      input: "width:100%;padding:12px;background:#0c0c0c;border:1px solid #2a2a2a;border-radius:6px;color:#fff;font-family:\"Roboto Mono\",monospace;font-size:0.95em;box-sizing:border-box;margin-bottom:15px",
+      primaryBtn: "width:100%;padding:12px 24px;background:linear-gradient(180deg,#0077dd 0%,#0055aa 100%);border:none;border-radius:6px;color:#fff;font-family:\"Roboto Mono\",monospace;font-weight:600;font-size:0.9em;letter-spacing:1px;cursor:pointer"
+    },
+    OVERLAY_CSS = ["@import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500;600&display=swap')", "#uau-overlay{position:fixed;top:0;left:0;width:100vw;height:100vh;background:linear-gradient(180deg,#000 0%,#0a0a0a 100%);color:#fff;font-family:\"Roboto Mono\",\"Consolas\",monospace;display:flex;flex-direction:column;align-items:center;z-index:999999;overflow-x:hidden;overflow-y:auto;pointer-events:auto}", "#uau-content{display:flex;flex-direction:column;align-items:center;width:100%;max-width:860px;min-height:100%;padding:20px 20px 96px;margin:0 auto;box-sizing:border-box}", "#uau-header{text-align:center;margin-bottom:14px;flex:0 0 auto}", "#uau-title{font-size:clamp(1.8rem,5vw,2.8rem);margin:0;letter-spacing:clamp(2px,1vw,8px);color:#0066cc;font-weight:600}", "#uau-subtitle{margin:6px 0 0;opacity:.65;letter-spacing:2px;color:#aaa;font-size:.9rem}", "#uau-console{width:min(760px,100%);height:min(420px,54vh);min-height:260px;flex:0 0 auto;background:#0c0c0c;border:1px solid #1a1a1a;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;margin:0 auto 16px}", "#uau-console.minimized{height:42px;min-height:42px}", "#uau-console.minimized #uau-console-body,#uau-console.minimized #uau-console-input-line{display:none}", "#uau-console-header{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;background:#141414;border-bottom:1px solid #252525;min-height:42px;flex:0 0 auto}", ".uau-console-btn{background:transparent;border:1px solid #333;color:#ccc;border-radius:6px;width:28px;height:24px;cursor:pointer;line-height:1}", "#uau-console-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:14px 16px;font-size:13px;line-height:1.65}", ".uau-console-line{margin-bottom:8px;display:flex;gap:10px;align-items:flex-start}", ".uau-console-time{color:#5a5a5a;font-size:11px;min-width:72px;flex:0 0 auto}", ".uau-console-prefix{color:#00cc44;font-weight:600;flex:0 0 auto}", ".uau-console-text{flex:1 1 auto;color:#ddd;white-space:pre-wrap;word-break:break-word}", "#uau-console-input-line{display:flex;align-items:center;padding:10px 16px;background:#111;border-top:1px solid #1a1a1a;color:#00cc44;font-size:12px;flex:0 0 auto}", "#uau-info{text-align:center;max-width:700px;margin:0 auto}", "#uau-description{font-size:.85rem;line-height:1.45;color:#777;margin:0 0 8px}", "#uau-description a{color:#3399ff;text-decoration:none;font-weight:600}", "#uau-status{color:#999;margin:0 0 10px}", "#wk-hcaptcha-container,#wk-turnstile-container{margin:8px auto;max-width:700px;min-height:0;display:flex;justify-content:center;align-items:center}", "#uau-open-offer{position:fixed !important;left:50% !important;transform:translateX(-50%) !important;z-index:2147483647 !important;margin:0 !important}", "#uau-redirect-btn{margin:8px 0 0;padding:14px 36px;font-size:1rem;font-weight:600;background:linear-gradient(180deg,#0077dd 0%,#0055aa 100%);border:none;border-radius:10px;color:#fff;cursor:pointer;display:none}"].join(""),
+    OVERLAY_HTML = LANG("\n<div id=\"uau-content\">\n  <div id=\"uau-header\"><h1 id=\"uau-title\">Universal Auto Unlock</h1><p id=\"uau-subtitle\">Forcefully Eliminating Advertising Redirects</p></div>\n  <div id=\"uau-console\">\n    <div id=\"uau-console-header\"><span>Console Output</span><button class=\"uau-console-btn minimize\" title=\"Minimize/Expand\">─</button></div>\n    <div id=\"uau-console-body\"><div id=\"uau-console-empty\">Processing messages...</div></div>\n    <div id=\"uau-console-input-line\"><span>UAU://</span></div>\n  </div>\n  <div id=\"wk-hcaptcha-container\"></div>\n  <div id=\"wk-turnstile-container\"></div>\n  <div id=\"uau-info\">\n    <div id=\"uau-description\">Server-Side captcha solving by Captcha Challenger! (sometimes)<br><br>Having issues? Report them in our <a href=\"https://trw.lat/ds\" target=\"_blank\">Discord</a></div>\n    <p id=\"uau-status\">Universal Auto Unlock is bypassing Work.ink...</p>\n  </div>\n  <button id=\"uau-redirect-btn\">Continue →</button>\n</div>", "\n<div id=\"uau-content\">\n  <div id=\"uau-header\"><h1 id=\"uau-title\">Universal Auto Unlock</h1><p id=\"uau-subtitle\">强制消除广告跳转</p></div>\n  <div id=\"uau-console\">\n    <div id=\"uau-console-header\"><span>控制台输出</span><button class=\"uau-console-btn minimize\" title=\"最小化/展开\">─</button></div>\n    <div id=\"uau-console-body\"><div id=\"uau-console-empty\">正在处理消息…</div></div>\n    <div id=\"uau-console-input-line\"><span>UAU://</span></div>\n  </div>\n  <div id=\"wk-hcaptcha-container\"></div>\n  <div id=\"wk-turnstile-container\"></div>\n  <div id=\"uau-info\">\n    <div id=\"uau-description\">由 Captcha Challenger 在服务端处理验证码（有时）<br><br>遇到问题？在我们的 <a href=\"https://trw.lat/ds\" target=\"_blank\">Discord</a></div>\n    <p id=\"uau-status\">正在解锁 Work.ink…</p>\n  </div>\n  <button id=\"uau-redirect-btn\">继续 →</button>\n</div>");
+
+  function sleep(ms) {
+    return new Promise(resolve => {
+      return setTimeout(resolve, ms)
+    })
+  }
+
+  function isLiveToken(token) {
+    if (!token) {
+      return !0x1
+    }
+    try {
+      const parts = token.split("."),
+        {
+          exp
+        } = JSON.parse(atob(parts[0x1]));
+      return parts.length === 0x3 && typeof exp === "number" && Math.floor(Date.now() / 0x3e8) < exp
+    } catch (e) {
+      console.warn("[UAU] bad session token", e);
+      return !0x1
+    }
+  }
+
+  function saveToken(token, source) {
+    localStorage.setItem("customerToken", token);
+    localStorage.setItem("customerTokenSource", source)
+  }
+
+  function stripQuotes(text) {
+    return String(text || "").trim().replace(new RegExp("^['\"`]|['\"`]$", "g"), "")
+  }
+
+  function parseUSCArg(item, name) {
+    const match = String(item).match(new RegExp("^USC:" + name + "[ao]?\\(([\\s\\S]*)\\)$"));
+    return match ? stripQuotes(match[0x1]) : null
+  }
+
+  function completeEngine(URL) {
+    console.log("[OFFER_Engine]: Spoofed " + URL);
+    try {
+      const target = new window.URL(URL, document.baseURI);
+      if (!["http:", "https:"].includes(target.protocol)) {
+        throw new TypeError("Protocolo inv\xE1lido (solo http/https)")
+      }
+      return new Promise((resolve, reject) => {
+        gmXhr({
+          method: "GET",
+          url: target.href,
+          timeout: 0x3a98,
+          headers: {
+            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Sec-Fetch-User": "?1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "cross-site",
+            Referer: window.location.href
+          },
+          onload: response => {
+            resolve({
+              status: response.status,
+              finalUrl: response.finalUrl || target.href,
+              headers: response.responseHeaders || {},
+              html: response.responseText || ""
+            })
+          },
+          onerror: () => {
+            return reject(new Error("Error de red"))
+          },
+          ontimeout: () => {
+            return reject(new Error("Timeout"))
+          }
+        })
+      })
+    } catch (e) {
+      reject(e)
+    }
+  }
+  unsafeWindow.completeEngine = completeEngine;
+
+  function makeModal(title, description) {
+    const overlay = document.createElement("div");
+    overlay.style.cssText = MODAL_CSS.overlay;
+    const box = document.createElement("div");
+    box.style.cssText = MODAL_CSS.box;
+    const heading = document.createElement("h2");
+    heading.style.cssText = MODAL_CSS.title;
+    heading.textContent = title;
+    const text = document.createElement("p");
+    text.style.cssText = MODAL_CSS.desc;
+    text.textContent = description;
+    box.append(heading, text);
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+    return {
+      overlay,
+      box
+    }
+  }
+
+  function showTextInputDialog(title, description) {
+    return new Promise(resolve => {
+      const {
+        overlay,
+        box
+      } = makeModal(title, description), input = document.createElement("input");
+      input.type = "text";
+      input.style.cssText = MODAL_CSS.input;
+      const button = document.createElement("button");
+      button.textContent = LANG("CONTINUE", "继续");
+      button.style.cssText = MODAL_CSS.primaryBtn;
+      const submit = () => {
+        const value = input.value.trim();
+        if (!value) {
+          return
+        }
+        overlay.remove();
+        resolve(value)
+      };
+      input.onkeypress = event => {
+        if (event.key === "Enter") {
+          submit()
+        }
+      };
+      button.onclick = submit;
+      box.append(input, button);
+      input.focus()
+    })
+  }
+
+  function getTurnstile() {
+    return [unsafeWindow.turnstile, window.turnstile].find(turnstile => {
+      return typeof turnstile?.render === "function"
+    })
+  }
+
+  function loadTurnstileScript() {
+    return new Promise(resolve => {
+      if (getTurnstile()) {
+        resolve();
+        return
+      }
+      const script = document.createElement("script");
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = !0x0;
+      script.defer = !0x0;
+      script.onerror = () => {
+        return resolve()
+      };
+      script.onload = async () => {
+        for (let tries = 0x0; tries < 0x64 && !getTurnstile(); tries++) await sleep(0x64);
+        resolve()
+      };
+      document.head.appendChild(script)
+    })
+  }
+  async function showTurnstileEmailDialog() {
+    await loadTurnstileScript();
+    return new Promise(resolve => {
+      const {
+        overlay,
+        box
+      } = makeModal(LANG("Account Expired - Register to Continue", "登录已过期 - 注册后继续"), LANG("Your work.ink login has expired, and they now require you to log in for every link you complete. Enter your email here; work.ink will send you a code, and you will enter it on the next page. This is completely \"offline\"; your email is not sent to any external server except work.ink.", "你的 work.ink 登录已过期，现在每次解锁都需要登录。在此输入邮箱；work.ink 会发送验证码，下一步输入即可。此操作完全在本地进行，邮箱仅发送给 work.ink，不会发往其他外部服务器。")), input = document.createElement("input");
+      input.type = "email";
+      input.placeholder = "your@email.com";
+      input.style.cssText = MODAL_CSS.input;
+      const mount = document.createElement("div");
+      mount.style.cssText = "display:flex;justify-content:center;min-height:70px;margin-bottom:15px";
+      const button = document.createElement("button");
+      button.textContent = LANG("CONTINUE", "继续");
+      button.style.cssText = MODAL_CSS.primaryBtn + ";opacity:0.5;cursor:not-allowed";
+      let turnstileToken = null;
+      const isReady = () => {
+        return !!(input.value.trim() && turnstileToken)
+      },
+        refresh = () => {
+          button.style.opacity = isReady() ? "1" : "0.5";
+          button.style.cursor = isReady() ? "pointer" : "not-allowed"
+        },
+        setToken = token => {
+          turnstileToken = token;
+          refresh()
+        };
+      input.oninput = refresh;
+      button.onclick = () => {
+        if (!isReady()) {
+          return
+        }
+        overlay.remove();
+        resolve({
+          email: input.value.trim(),
+          turnstileToken
+        })
+      };
+      box.append(input, mount, button);
+      input.focus();
+      const turnstile = getTurnstile();
+      if (!turnstile) {
+        const error = document.createElement("p");
+        error.style.cssText = "color:#ff6b6b;font-size:0.85em;margin:0 0 15px";
+        error.textContent = LANG("Failed to load the captcha. Reload the page and try again.", "验证码加载失败，请刷新页面重试。");
+        box.insertBefore(error, mount);
+        return
+      }
+      try {
+        turnstile.render(mount, {
+          sitekey: TURNSTILE_SITEKEY,
+          action: "premium_login",
+          callback: setToken,
+          "expired-callback": () => {
+            return setToken(null)
+          },
+          "error-callback": () => {
+            return setToken(null)
+          }
+        })
+      } catch (e) {
+        console.warn("[UAU] turnstile render failed", e)
+      }
+    })
+  }
+  async function logIn(redirectUrl) {
+    try {
+      const {
+        email,
+        turnstileToken
+      } = await showTurnstileEmailDialog(), sent = await (await fetch("https://work.ink/_api/v2/premium/sendLoginCode", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          email,
+          turnstileToken
+        })
+      })).json();
+      if (!sent.mailSent) {
+        alert(LANG("Failed to send login code. Please try again.", "登录验证码发送失败，请重试。"));
+        return
+      }
+      const code = await showTextInputDialog(LANG("Verify Email", "验证邮箱"), LANG("Check your email for a login code from Work.ink. Copy the code and paste it here.", "查收 Work.ink 发来的登录验证码，复制并粘贴到此处。")),
+        login = await (await fetch("https://work.ink/_api/v2/premium/login", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            code,
+            email
+          })
+        })).json();
+      if (!login.token) {
+        alert(LANG("Login failed. Please try again.", "登录失败，请重试。"));
+        return
+      }
+      saveToken(login.token, "user-generated");
+      location.href = redirectUrl
+    } catch (e) {
+      console.warn("[UAU] login failed", e)
+    }
+  }
+
+  function askBackend(payl, sessionId, version) {
+    const query = new URLSearchParams({
+      payl,
+      pal: location.href,
+      sid: sessionId,
+      SST: !0x0
+    });
+    if (version) {
+      query.set("UVA", version)
+    }
+    return fetch("" + CONFIG.CS_Workink_HST + "/api/clientSides/workink?" + query, {
+      method: "GET",
+      headers: {
+        Accept: "text/event-stream"
+      },
+      cache: "no-store"
+    })
+  }
+  async function readSSEStream(response) {
+    const reader = response.body.getReader(),
+      decoder = new TextDecoder,
+      responses = [],
+      messages = [];
+    let buffer = "";
+    try {
+      for (; ;) {
+        const {
+          done,
+          value
+        } = await reader.read();
+        if (done) {
+          break
+        }
+        buffer += decoder.decode(value, {
+          stream: !0x0
+        });
+        const lines = buffer.split("\n");
+        buffer = lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) {
+            continue
+          }
+          try {
+            const event = JSON.parse(line.slice(0x6));
+            if (event.type === "r") {
+              responses.push(event.pyl)
+            } else {
+              if (event.type === "m") {
+                messages.push(event.msg)
+              } else {
+                if (event.type === "error") {
+                  messages.push(LANG("ERROR: ", "错误：") + event.msg)
+                } else {
+                  if (event.type === "done") {
+                    return {
+                      responses,
+                      messages
+                    }
+                  }
+                }
+              }
+            }
+          } catch (e) {
+            console.warn("[UAU] bad server line", e)
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    return {
+      responses,
+      messages
+    }
+  }
+  async function followChain(url) {
+    const target = stripQuotes(url);
+    if (!target) {
+      return target
+    }
+    document.getElementById("uau-fchain-box")?.remove();
+    return new Promise(resolve => {
+      const {
+        overlay,
+        box
+      } = makeModal(LANG("Action required to proceed", "需要手动操作才能继续"), LANG("To proceed click the button, wait 10s and close it, nothing more", "点击按钮，等待 10 秒后关闭弹窗即可，无需其他操作"));
+      overlay.id = "uau-fchain-box";
+      overlay.style.background = "rgba(0,0,0,0.85)";
+      const urlLine = document.createElement("div");
+      urlLine.textContent = target;
+      urlLine.style.cssText = "font-size:0.75em;color:#4ec9b0;margin-bottom:16px;word-break:break-all;max-height:60px;overflow:hidden";
+      const button = document.createElement("button");
+      button.textContent = LANG("OPEN AND CONTINUE", "打开并继续");
+      button.style.cssText = MODAL_CSS.primaryBtn;
+      const status = document.createElement("div");
+      status.textContent = LANG("Waiting...", "等待中…");
+      status.style.cssText = "font-size:0.8em;color:#aaa;margin-top:12px;line-height:1.5";
+      box.append(urlLine, button, status);
+      let popup = null,
+        countdown = null,
+        watcher = null;
+      const setStatus = (text, isError) => {
+        status.textContent = text;
+        status.style.color = isError ? "#ff6b6b" : "#aaa"
+      },
+        isClosed = () => {
+          return !popup || popup.closed
+        },
+        finish = () => {
+          clearInterval(countdown);
+          clearInterval(watcher);
+          overlay.remove();
+          let finalUrl = target;
+          try {
+            const current = popup?.location?.href;
+            if (new RegExp("^https?:\\/\\/", "i").test(current)) {
+              finalUrl = current
+            }
+          } catch (e) {
+            console.warn("[UAU] popup url not readable", e)
+          }
+          resolve(finalUrl)
+        },
+        watchClose = () => {
+          watcher ||= setInterval(() => {
+            if (isClosed()) {
+              finish()
+            }
+          }, 0x1f4)
+        },
+        askToClose = () => {
+          button.disabled = !0x1;
+          button.style.opacity = "1";
+          button.style.cursor = "pointer";
+          button.textContent = LANG("Pop-Up closed", "弹窗已关闭");
+          setStatus(LANG("We cannot close the popup, please close it by yourself to continue", "无法自动关闭弹窗，请手动关闭后继续"));
+          button.onclick = () => {
+            if (!isClosed()) {
+              popup.close()
+            }
+            if (isClosed()) {
+              finish();
+              return
+            }
+            setStatus(LANG("Pop-Up is still showing, close it to continue", "弹窗仍在显示，请关闭后继续"), !0x0);
+            watchClose()
+          };
+          watchClose()
+        };
+      button.onclick = () => {
+        const width = 0x1a4,
+          height = 0x140,
+          left = Math.max(0x0, window.screenX + (window.outerWidth - width) / 0x2),
+          top = Math.max(0x0, window.screenY + (window.outerHeight - height) / 0x2);
+        popup = window.open(target, "uau_followchain_popup", "width=" + width + ",height=" + height + ",left=" + left + ",top=" + top + ",menubar=no,toolbar=no,location=yes,status=no,resizable=yes,scrollbars=yes");
+        if (!popup) {
+          setStatus(LANG("The browser blocked the pop-up, please retry", "浏览器拦截了弹窗，请重试"), !0x0);
+          return
+        }
+        popup.focus();
+        button.disabled = !0x0;
+        button.style.opacity = "0.5";
+        button.style.cursor = "not-allowed";
+        let remaining = FCHAIN_POPUP_WAIT_MS / 0x3e8;
+        const showRemaining = () => {
+          return setStatus(LANG("Pop-up is open, please wait ", "弹窗已打开，请等待 ") + remaining + LANG("s\u2026 don't close it yet", " 秒……请先不要关闭"))
+        };
+        showRemaining();
+        countdown = setInterval(() => {
+          remaining--;
+          if (remaining > 0x0) {
+            showRemaining()
+          }
+        }, 0x3e8);
+        setTimeout(() => {
+          clearInterval(countdown);
+          popup.close();
+          setTimeout(() => {
+            if (!isClosed()) {
+              askToClose();
+              return
+            }
+            setStatus(LANG("Pop-up closed.", "弹窗已关闭。"));
+            setTimeout(finish, 0x190)
+          }, 0x1f4)
+        }, FCHAIN_POPUP_WAIT_MS)
+      }
+    })
+  }
+  async function spoofOperaGX() {
+    document.cookie = "__cf_bm=; expires=Thu, 01 Jan 2970 00:00:00 UTC; path=/; domain=.work.ink";
+    await fetch("https://work.ink/_api/v2/affiliate/operaGX", {
+      method: "HEAD"
+    })["catch"](e => {
+      return console.warn("[UAU] operaGX", e)
+    });
+    (async () => {
+      for (; ;) {
+        const response = await fetch("https://work.ink/_api/v2/callback/operaGX", {
+          method: "POST",
+          headers: {
+            "User-Agent": "Opera Installer/1.0",
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            noteligible: !0x0
+          })
+        })["catch"](e => {
+          return console.warn("[UAU] operaGX", e)
+        });
+        if (response?.status === 0xc8) {
+          addConsoleMessage(LANG("OperaGX Forced! (method by skipped.lol)", "已强制 OperaGX 奖励（方法来自 skipped.lol）"));
+          return
+        }
+        await sleep(0x0)
+      }
+    })()
+  }
+
+  function loadHCaptchaScript() {
+    return new Promise(resolve => {
+      if (window.hcaptcha) {
+        resolve();
+        return
+      }
+      const script = document.createElement("script");
+      script.src = "https://js.hcaptcha.com/1/api.js?render=explicit";
+      script.async = !0x0;
+      script.defer = !0x0;
+      script.onload = () => {
+        return resolve()
+      };
+      script.onerror = () => {
+        return resolve()
+      };
+      document.head.appendChild(script)
+    })
+  }
+
+  function createOverlay() {
+    const style = document.createElement("style");
+    style.textContent = OVERLAY_CSS;
+    document.body.appendChild(style);
+    const overlay = document.createElement("div");
+    overlay.id = "uau-overlay";
+    overlay.innerHTML = OVERLAY_HTML;
+    document.body.appendChild(overlay);
+    const panel = overlay.querySelector("#uau-console");
+    panel.querySelector(".uau-console-btn.minimize").addEventListener("click", event => {
+      event.target.textContent = panel.classList.toggle("minimized") ? "\u25A1" : "\u2500"
+    });
+    overlay.querySelector("#uau-redirect-btn").onclick = () => {
+      if (unsafeWindow.wokeresponse) {
+        unsafeWindow.open(unsafeWindow.wokeresponse, "_blank")
+      }
+    }
+  }
+
+  function addConsoleMessage(message) {
+    const panel = document.getElementById("uau-console"),
+      body = panel.querySelector("#uau-console-body");
+    body.querySelector("#uau-console-empty")?.remove();
+    const line = document.createElement("div");
+    line.className = "uau-console-line";
+    line.innerHTML = "<span class=\"uau-console-time\">[" + new Date().toLocaleTimeString("en-US", {
+      hour12: !0x1
+    }) + "]</span><span class=\"uau-console-prefix\">\u203A</span>";
+    const text = document.createElement("span");
+    text.className = "uau-console-text";
+    text.textContent = message;
+    line.appendChild(text);
+    body.appendChild(line);
+    body.scrollTop = body.scrollHeight;
+    if (panel.classList.contains("minimized")) {
+      panel.classList.remove("minimized");
+      panel.querySelector(".uau-console-btn.minimize").textContent = "\u2500"
+    }
+    return text
+  }
+
+  function startPremiumCountdown(seconds, prefix, suffix) {
+    const text = addConsoleMessage("" + prefix + LANG("Waiting ", "等待 ") + seconds.toFixed(0x2) + LANG("s ", " 秒 ") + suffix + "."),
+      end = Date.now() + seconds * 0x3e8,
+      timer = setInterval(() => {
+        const left = Math.max(0x0, (end - Date.now()) / 0x3e8);
+        text.textContent = "" + prefix + LANG("Waiting ", "等待 ") + left.toFixed(0x2) + LANG("s ", " 秒 ") + suffix + ".";
+        if (left <= 0x0) {
+          clearInterval(timer)
+        }
+      }, 0x64)
+  }
+  async function showServerMessages(messages) {
+    for (const message of messages) {
+      const wait = parseUSCArg(message, "wait");
+      if (wait) {
+        await sleep(parseFloat(wait) * 0x3e8);
+        continue
+      }
+      const countdown = message.match(new RegExp("Waiting ([\\d.]+)s (for the premium wall|before sending PMD|for the Start offer button|for work\\.ink response)", ""));
+      countdown ? startPremiumCountdown(parseFloat(countdown[0x1]), message.slice(0x0, countdown.index), countdown[0x2]) : addConsoleMessage(message)
+    }
+  }
+  async function runCommand(ws, command) {
+    const destination = parseUSCArg(command, "setrep");
+    if (destination !== null) {
+      unsafeWindow.wokeresponse = destination;
+      document.getElementById("uau-redirect-btn").style.setProperty("display", "inline-block");
+      ws.close();
+      return
+    }
+    const chain = parseUSCArg(command, "FollowChain");
+    if (chain !== null) {
+      addConsoleMessage(LANG("FollowChain, click the button to continue: ", "FollowChain：点击按钮继续：") + chain);
+      addConsoleMessage(LANG("FollowChain finished: ", "FollowChain 完成：") + (await followChain(chain)));
+      return
+    }
+    if (command.startsWith("USC:startOperaGXSpoofing()")) {
+      await spoofOperaGX();
+      return
+    }
+    const code = command.match(new RegExp("^USC:eval\\(([\\s\\S]*)\\)$", ""))?.[0x1];
+    if (!code) {
+      return
+    }
+    try {
+      eval(decodeURIComponent(code))
+    } catch (e) {
+      console.warn("[UAU] eval command failed", e)
+    }
+  }
+
+  function captureMonocle() {
+    return new Promise(resolve => {
+      const PageWS = unsafeWindow.WebSocket;
+
+      function HookedWS(url, protocols) {
+        if (String(url).includes("monocleAssessment")) {
+          unsafeWindow.WebSocket = NATIVE_WEBSOCKET;
+          resolve({
+            monocle: new URL(url, location.href).searchParams.get("monocleAssessment"),
+            wsUrl: url
+          });
+          return {
+            readyState: 0x3,
+            onopen: null,
+            onclose: null,
+            onmessage: null,
+            onerror: null,
+            ["send"]() { },
+            ["close"]() { },
+            ["addEventListener"]() { },
+            ["removeEventListener"]() { }
+          }
+        }
+        const ws = protocols !== void 0x0 ? new PageWS(url, protocols) : new PageWS(url),
+          token = new URL(url, location.href).searchParams.get("customerSessionToken");
+        if (isLiveToken(token) && token !== localStorage.getItem("customerToken")) {
+          saveToken(token, "socket-captured")
+        }
+        return ws
+      }
+      HookedWS.prototype = PageWS.prototype;
+      for (const state of ["CONNECTING", "OPEN", "CLOSING", "CLOSED"]) HookedWS[state] = PageWS[state];
+      unsafeWindow.WebSocket = HookedWS
+    })
+  }
+
+  function isCloudflareChallenge() {
+    return new Promise(resolve => {
+      const timer = setInterval(() => {
+        if (!document.head) {
+          return
+        }
+        clearInterval(timer);
+        const text = (document.head.innerText || "").toLowerCase();
+        resolve(text.includes("just a mome") || text.includes("just a second"))
+      }, 0x64)
+    })
+  }
+  async function runLinkPhase() {
+    let notifyo1 = "Starting Sandbox...";
+    const capture = captureMonocle();
+    try {
+      notifyo1 = "Fetching UserID...";
+      const html = await (await fetch(location.href)).text(),
+        userId = html.match(new RegExp("f_user_id\\s*:\\s*[\"']?(\\d+)[\"']?", ""))?.[0x1];
+      notifyo1 = "UserID :" + userId;
+      if (!userId) {
+        location.reload();
+        return
+      }
+      notifyo1 = "WS Lib hooked! waiting for Monocle to complete...";
+      const {
+        monocle,
+        wsUrl
+      } = await Promise.race([capture, sleep(0xea60).then(() => {
+        return {}
+      })]);
+      if (!monocle) {
+        const tries = Number(sessionStorage.getItem("uau_monocle_tries") || "0") + 0x1;
+        sessionStorage.setItem("uau_monocle_tries", String(tries));
+        if (tries > 0x5) {
+          alert(LANG("Couldn't get a monocle token, retry later", "获取 monocle 令牌失败，请稍后重试"));
+          return
+        }
+        alert(LANG("Empty mono, retrying (", "monocle 为空，正在重试（") + tries + "/5)");
+        location.reload();
+        return
+      }
+      sessionStorage.removeItem("uau_monocle_tries");
+      notifyo1 = "Monocle obtained! redirecting to safe VM...";
+      location.href = "https://work.ink/cdn-cgi/trace?a=" + encodeURIComponent(location.href) + "&mncleV=" + encodeURIComponent(monocle) + "&wsUrl=" + encodeURIComponent(wsUrl)
+    } catch (e) {
+      console.warn("[UAU] link phase failed", e);
+      location.reload()
+    }
+  }
+  async function runSandbox(pageUrl, monocle, wsUrl) {
+    document.body.innerHTML = "";
+    document.title = LANG("STARTING Sandbox...", "正在启动沙盒…");
+    setTimeout(() => {
+      document.title = "TRW-Sandbox"
+    }, 0xbb8);
+    const page = new URL(pageUrl);
+    history.replaceState(null, "", page.pathname + page.search);
+    unsafeWindow.wokeresponse = null;
+    const sessionId = crypto.randomUUID();
+    await loadHCaptchaScript();
+    createOverlay();
+    const ws = new WebSocket(wsUrl),
+      sentTokens = new Set,
+      pending = [];
+    let ready = !0x1,
+      tokenRejected = !0x1,
+      queue = Promise.resolve();
+
+    function runInOrder(task) {
+      const queuedAt = performance.now(),
+        run = () => {
+          const waited = performance.now() - queuedAt;
+          if (waited > 0xbb8) {
+            addConsoleMessage(LANG("Delayed ", "处理 work.ink 延迟 ") + Math.round(waited / 0x3e8) + LANG("s processing work.ink", " 秒"))
+          }
+          return task()
+        };
+      queue = queue.then(run, run);
+      return queue
+    }
+
+    function rejectToken() {
+      if (tokenRejected) {
+        return
+      }
+      tokenRejected = !0x0;
+      addConsoleMessage(LANG("Session token rejected! grabbing a fresh monocle...", "会话令牌被拒绝！正在重新获取 monocle…"));
+      ws.close();
+      localStorage.removeItem("customerToken");
+      localStorage.setItem("customerTokenSource", "rejected");
+      location.href = pageUrl
+    }
+    async function sendItems(items) {
+      for (const [index, item] of items.entries()) {
+        const wait = parseUSCArg(item, "wait");
+        if (wait) {
+          setTimeout(() => {
+            return sendItems(items.slice(index + 0x1))
+          }, parseFloat(wait) * 0x3e8);
+          return
+        }
+        if (item.startsWith("USC:invalidSession()")) {
+          rejectToken();
+          return
+        }
+        item.startsWith("USC:") ? await runCommand(ws, item) : ws.send(item)
+      }
+    }
+    async function handleResponse(response) {
+      if (!response.ok) {
+        return
+      }
+      const {
+        responses,
+        messages
+      } = await readSSEStream(response);
+      await showServerMessages(messages);
+      await sendItems(responses)
+    }
+    async function sendCommand(payl) {
+      const response = await askBackend(payl, sessionId);
+      await runInOrder(() => {
+        return handleResponse(response)
+      })
+    }
+
+    function relayFrame(frame) {
+      return runInOrder(async () => {
+        try {
+          await handleResponse(await askBackend(encodeURIComponent(frame), sessionId, CONFIG.UVersion))
+        } catch (e) {
+          console.warn("[UAU] backend error", e)
+        }
+      })
+    }
+
+    function sendToken(prefix, token) {
+      if (!token || sentTokens.has(token)) {
+        return
+      }
+      sentTokens.add(token);
+      sendCommand(prefix + token)
+    }
+    let widgetId = null,
+      hcaptchaHandler = null;
+    Object.defineProperty(unsafeWindow, "onHCaptcha", {
+      configurable: !0x0,
+      get: () => {
+        return hcaptchaHandler
+      },
+      ["set"](callback) {
+        hcaptchaHandler = token => {
+          sendToken("HCTKA:", token || window.hcaptcha?.getResponse(widgetId));
+          callback(token)
+        }
+      }
+    });
+    unsafeWindow.onHCaptcha = () => { };
+    unsafeWindow.loadHCaptcha = sitekey => {
+      if (!window.hcaptcha || !document.getElementById("wk-hcaptcha-container")) {
+        return
+      }
+      try {
+        if (widgetId !== null) {
+          window.hcaptcha.remove(widgetId)
+        }
+        widgetId = window.hcaptcha.render("wk-hcaptcha-container", {
+          sitekey,
+          callback: "onHCaptcha",
+          "error-callback": "onHCaptchaError"
+        })
+      } catch (e) {
+        console.warn("[UAU] hCaptcha render failed", e)
+      }
+    };
+    unsafeWindow.onHCaptchaError = error => {
+      return addConsoleMessage(LANG("hCaptcha error: ", "hCaptcha 错误：") + (error?.error_code || LANG("unknown", "未知")))
+    };
+    unsafeWindow.onTurnstile = token => {
+      if (!token || sentTokens.has(token)) {
+        return
+      }
+      try {
+        unsafeWindow.turnstile?.remove()
+      } catch (e) {
+        console.warn("[UAU] turnstile remove failed", e)
+      }
+      sendToken("TTTKA:", token)
+    };
+    unsafeWindow.onRecaptcha = token => {
+      return sendCommand("RCTKA:" + token)
+    };
+    unsafeWindow.uauSend = frame => {
+      return ws.send(frame)
+    };
+    unsafeWindow.onUAUOfferClick = url => {
+      return sendCommand("OFFCLK:" + url)
+    };
+    unsafeWindow.onUAUTsClick = mon => {
+      return sendCommand("OFFTS:" + mon)
+    };
+    ws.onopen = async () => {
+      addConsoleMessage(LANG("WebSocket connection established", "WebSocket 已连接"));
+      await sendCommand("SMNCADV:" + monocle);
+      ready = !0x0;
+      while (pending.length) await relayFrame(pending.shift())
+    };
+    ws.onmessage = event => {
+      if (typeof event.data !== "string") {
+        return
+      }
+      ready ? relayFrame(event.data) : pending.push(event.data)
+    };
+    ws.onerror = () => {
+      return addConsoleMessage(LANG("WebSocket error occurred", "WebSocket 发生错误"))
+    };
+    ws.onclose = event => {
+      return addConsoleMessage(LANG("Connection closed: ", "连接已关闭：") + event.code)
+    }
+  } (async () => {
+    if (await isCloudflareChallenge()) {
+      return
+    }
+    if (!location.href.includes("cdn-cgi/trace")) {
+      await runLinkPhase();
+      return
+    }
+    const query = new URLSearchParams(location.search),
+      pageUrl = query.get("a"),
+      monocle = query.get("mncleV"),
+      wsUrl = query.get("wsUrl");
+    if (!pageUrl?.startsWith("https://work.ink/") || !monocle || !wsUrl) {
+      return
+    }
+    if (!isLiveToken(localStorage.getItem("customerToken"))) {
+      await logIn(pageUrl);
+      return
+    }
+    await runSandbox(pageUrl, monocle, wsUrl)
+  })();
+  return
+}
+
+if (CONFIG.LootLabs && location.href.includes("/s?")) {
+  // LootLabs (/s? might fail in some search engines, modify if you want)
+  var xyznigga, currentUrid = null,
+    currentCat = null,
+    currentTid = null,
+    captchaSolved = !0x1,
+    overlayCreated = !0x1,
+    requestCount = 0x0,
+    zIndexInterval = null,
+    pendingCaptchaSrc = null;
+  const gmXhr = typeof GM !== "undefined" && GM.xmlHttpRequest ? GM.xmlHttpRequest.bind(GM) : typeof GM_xmlhttpRequest !== "undefined" ? GM_xmlhttpRequest : null;
+
+  function xorDecrypt(b64, keyLen) {
+    keyLen = keyLen || 0x5;
+    try {
+      const clean = b64.trim().replace(new RegExp("[^A-Za-z0-9+/=]", "g"), ""),
+        raw = atob(clean),
+        bytes = new Uint8Array(raw.length);
+      for (let i = 0x0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      const key = bytes.slice(0x0, keyLen),
+        cipher = bytes.slice(keyLen),
+        plain = new Uint8Array(cipher.length);
+      for (let i = 0x0; i < cipher.length; i++) plain[i] = cipher[i] ^ key[i % keyLen];
+      return new TextDecoder("utf-8").decode(plain).trim()
+    } catch (e) {
+      console.error("[UAU] Decrypt Error:", e);
+      return b64.trim()
+    }
+  }
+
+  function grabCaptchaUrid() {
+    try {
+      if (unsafeWindow.URID) {
+        return String(unsafeWindow.URID)
+      }
+    } catch (e) { }
+    const html = document.documentElement && document.documentElement.innerHTML || "",
+      m = html.match(new RegExp("var\\s+URID\\s*=\\s*[\"']([^\"']+)[\"']", ""));
+    if (m) {
+      return m[0x1]
+    }
+    return new URLSearchParams(location.search).get("urid") || ""
+  }
+
+  function grabTurnstileAttrs() {
+    const el = document.querySelector(".cf-turnstile");
+    if (!el) {
+      return null
+    }
+    return {
+      sitekey: el.getAttribute("data-sitekey") || "0x4AAAAAAEO6tvECK-X4VCvq",
+      theme: el.getAttribute("data-theme") || "dark",
+      action: el.getAttribute("data-action") || "unlock",
+      cdata: el.getAttribute("data-cdata") || "",
+      callback: el.getAttribute("data-callback") || "onToken",
+      expired: el.getAttribute("data-expired-callback") || "onExpired",
+      error: el.getAttribute("data-error-callback") || "onError",
+      timeout: el.getAttribute("data-timeout-callback") || "onExpired"
+    }
+  }
+
+  function bootCaptchaIframe() {
+    if (window === window.top) {
+      return
+    }
+
+    function stripToTurnstile(attrs, urid) {
+      const s = document.createElement("script");
+      s.textContent = "(" + function (attrs, urid) {
+        var TOKEN = null,
+          SENT = !0x1;
+        document.documentElement.style.cssText = "width:100%;height:100%;";
+        document.body.innerHTML = "";
+        document.body.style.cssText = "margin:0;padding:0;background:transparent;display:flex;align-items:center;justify-content:center;width:100%;height:100%;overflow:hidden";
+        var wrap = document.createElement("div");
+        wrap.id = "turnstile-container";
+        wrap.style.cssText = "pointer-events:auto;display:flex;justify-content:center;align-items:center;width:100%;max-width:320px;min-height:70px";
+        document.body.appendChild(wrap);
+        window.onExpired = function () {
+          TOKEN = null;
+          SENT = !0x1
+        };
+        window.onError = function () {
+          TOKEN = null;
+          SENT = !0x1
+        };
+        window.onToken = function (token) {
+          TOKEN = token;
+          if (!TOKEN || SENT) {
+            return
+          }
+          SENT = !0x0;
+          fetch("/captcha/verify", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              urid: urid,
+              token: TOKEN
+            })
+          }).then(function (r) {
+            if (r.ok) {
+              try {
+                parent.postMessage("ok", "*");
+                parent.postMessage({
+                  solved: !0x0,
+                  status: "ok",
+                  success: !0x0,
+                  type: "captcha_solved",
+                  event: "captcha_complete",
+                  urid: urid
+                }, "*")
+              } catch (e) { }
+            } else {
+              SENT = !0x1;
+              TOKEN = null;
+              if (window.turnstile) {
+                window.turnstile.reset()
+              }
+            }
+          })["catch"](function () {
+            SENT = !0x1;
+            TOKEN = null
+          })
+        };
+
+        function render() {
+          if (!window.turnstile || !window.turnstile.render) {
+            setTimeout(render, 0x32);
+            return
+          }
+          wrap.innerHTML = "";
+          var opts = {
+            sitekey: attrs.sitekey,
+            theme: attrs.theme,
+            action: attrs.action,
+            callback: window.onToken,
+            "expired-callback": window.onExpired,
+            "error-callback": window.onError,
+            "timeout-callback": window.onExpired
+          };
+          if (attrs.cdata) {
+            opts.cData = attrs.cdata
+          }
+          window.turnstile.render(wrap, opts)
+        }
+        if (window.turnstile && window.turnstile.render) {
+          try {
+            window.turnstile.remove()
+          } catch (e) { }
+          render()
+        } else {
+          var ts = document.createElement("script");
+          ts.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+          ts.async = !0x0;
+          ts.onload = render;
+          document.head.appendChild(ts)
+        }
+      } + ")(" + JSON.stringify(attrs) + "," + JSON.stringify(urid) + ")";
+      document.documentElement.appendChild(s);
+      s.remove()
+    }
+
+    function waitPage(n) {
+      n = n || 0x0;
+      const attrs = grabTurnstileAttrs(),
+        urid = grabCaptchaUrid();
+      if (attrs && attrs.sitekey && urid) {
+        stripToTurnstile(attrs, urid);
+        return
+      }
+      if (n > 0x50) {
+        stripToTurnstile(attrs || {
+          sitekey: "0x4AAAAAAEO6tvECK-X4VCvq",
+          theme: "dark",
+          action: "unlock",
+          cdata: ""
+        }, urid || new URLSearchParams(location.search).get("urid") || "");
+        return
+      }
+      setTimeout(function () {
+        waitPage(n + 0x1)
+      }, 0x32)
+    }
+    document.body ? waitPage(0x0) : document.addEventListener("DOMContentLoaded", function () {
+      waitPage(0x0)
+    }, {
+      once: !0x0
+    })
+  }
+  if (location.hostname.includes("nerventualken.com") && location.pathname.indexOf("/captcha") !== -0x1) {
+    bootCaptchaIframe()
+  } else {
+    if (!location.hostname.includes("nerventualken.com")) {
+      (function () {
+        "use strict";
+        const originalFetch1 = unsafeWindow.fetch;
+        unsafeWindow.fetch = async function (input, init = {}) {
+          if (typeof input !== "string" && !(input instanceof Request)) {
+            return originalFetch1(input, init)
+          }
+          const url = input instanceof Request ? input.url : input,
+            method = (init.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
+          if (method !== "POST" || !url.endsWith("/tc")) {
+            return originalFetch1(input, init)
+          }
+          let body = init.body || (input instanceof Request ? await input.clone().text() : null);
+          if (!body) {
+            return originalFetch1(input, init)
+          }
+          let modified = !0x1,
+            newBody;
+          try {
+            const jsonBody = JSON.parse(body);
+            if (jsonBody && typeof jsonBody === "object") {
+              if ("max_tasks" in jsonBody) {
+                jsonBody.max_tasks = 0x1;
+                jsonBody.num_of_tasks = "1";
+                jsonBody.bl = [0x12, 0x2, 0x21, 0x7, 0x15, 0x31];
+                jsonBody.tier_id = "0";
+                jsonBody.taboola_user_sync = "0";
+                modified = !0x0
+              }
+              newBody = JSON.stringify(jsonBody)
+            }
+          } catch (e) { }
+          const doFetch = modified ? originalFetch1(input instanceof Request ? input : url, {
+            ...init,
+            body: newBody,
+            headers: {
+              ...init.headers,
+              "Content-Type": "application/json"
+            }
+          }) : originalFetch1(input, init),
+            response = await doFetch;
+          try {
+            const clone = response.clone(),
+              text = await clone.text();
+            if (text.includes("auto_complete_seconds")) {
+              const match = text.match(new RegExp("auto_complete_seconds[\"']?\\s*:\\s*(\\d+)", ""));
+              if (match) {
+                const numStr = match[0x1];
+                numStr.length >= 0x2 ? xyznigga = parseInt(numStr.slice(0x0, numStr.length === 0x2 ? 0x1 : 0x2)) : xyznigga = parseInt(numStr);
+                console.log("xyznigga =", xyznigga)
+              }
+            }
+          } catch (e) { }
+          return response
+        }
+      })();
+
+      function removeLootlabsCaptchaIframes() {
+        const wrap = document.getElementById("uau-captcha-wrap"),
+          iframe = document.getElementById("uau-captcha-iframe");
+        [iframe, wrap].forEach(el => {
+          if (!el || !el.parentNode) {
+            return
+          }
+          el.style.transition = "opacity .25s ease, max-height .3s ease, margin .3s ease";
+          el.style.opacity = "0";
+          el.style.maxHeight = "0";
+          el.style.margin = "0";
+          el.style.overflow = "hidden";
+          el.style.pointerEvents = "none";
+          setTimeout(() => {
+            return el.remove()
+          }, 0x12c)
+        })
+      }
+
+      function onCaptchaDone() {
+        if (captchaSolved) {
+          removeLootlabsCaptchaIframes();
+          return
+        }
+        captchaSolved = !0x0;
+        removeLootlabsCaptchaIframes();
+        const statusEl = document.getElementById("captcha-status");
+        if (statusEl) {
+          statusEl.textContent = LANG("captcha solved", "验证码已通过");
+          statusEl.style.color = "#00ff88";
+          statusEl.classList.add("uau-status-ok")
+        }
+        if (currentUrid) {
+          fetch("https://nerventualken.com/td?ac=captcha&urid=" + currentUrid + "&=&cat=" + currentCat + "&tid=" + currentTid)
+        }
+      }
+
+      function bindLootlabsIframeSolvedListener() {
+        function onMsg(e) {
+          if (!e.origin || !String(e.origin).includes("nerventualken.com")) {
+            return
+          }
+          const d = e.data;
+          console.log("[Lootlabs-Bypass] Message from iframe:", d);
+          const solved = d === "ok" || d === "solved" || d === !0x0 || d && typeof d === "object" && (d.solved === !0x0 || d.status === "ok" || d.success === !0x0 || d.type === "captcha_solved" || d.event === "captcha_complete");
+          if (solved) {
+            onCaptchaDone();
+            window.removeEventListener("message", onMsg);
+            try {
+              unsafeWindow.removeEventListener("message", onMsg)
+            } catch (err) { }
+          }
+        }
+        window.addEventListener("message", onMsg);
+        try {
+          unsafeWindow.addEventListener("message", onMsg)
+        } catch (err) { }
+      }
+
+      function mountCaptchaIframe() {
+        const wrap = document.getElementById("uau-captcha-wrap");
+        if (!wrap) {
+          return
+        }
+        wrap.innerHTML = "";
+        const iframe = document.createElement("iframe");
+        iframe.id = "uau-captcha-iframe";
+        iframe.setAttribute("allow", "netinfo; publickey-credentials-get *");
+        iframe.referrerPolicy = "no-referrer";
+        const urid = currentUrid || "";
+        iframe.src = pendingCaptchaSrc || "https://nerventualken.com/captcha?urid=" + encodeURIComponent(urid);
+        wrap.appendChild(iframe);
+        const statusEl = document.getElementById("captcha-status");
+        if (statusEl) {
+          statusEl.textContent = LANG("complete the captcha to continue...", "请完成验证码以继续…");
+          statusEl.style.color = "#ffaa00"
+        }
+      }
+
+      function createUAUOverlay(captchaSrc) {
+        if (captchaSrc) {
+          pendingCaptchaSrc = captchaSrc
+        }
+        if (overlayCreated) {
+          if (captchaSrc) {
+            mountCaptchaIframe()
+          }
+          return
+        }
+        overlayCreated = !0x0;
+        const style = document.createElement("style");
+        style.textContent = "\n        @import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@500;600&display=swap');\n        #uau-overlay, #uau-overlay * { box-sizing: border-box; }\n        #uau-overlay {\n            position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;\n            background: #000; color: #fff;\n            font-family: \"Roboto Mono\", \"Courier New\", monospace;\n            display: flex; flex-direction: column; align-items: center; justify-content: center;\n            z-index: 2147483647; text-align: center; padding: 40px; overflow: auto;\n            pointer-events: none;\n        }\n        #uau-overlay h1 {\n            font-size: 5em; margin: 0 0 10px 0; letter-spacing: 8px; color: #0066cc;\n        }\n        #uau-overlay h2 {\n            font-size: 1.4em; margin: 0 0 30px 0; opacity: 0.7; letter-spacing: 2px; font-weight: 400;\n        }\n        #uau-desc {\n            font-size: 1.2em; line-height: 1.8; max-width: 800px; color: #ccc; margin: 0 0 20px 0;\n        }\n        #uau-count-row { font-size: 1.3em; color: #fff; margin: 0 0 20px 0; font-weight: 600; }\n        #wkest-count { color: #fff; }\n        #captcha-status { font-size: 1.15em; margin: 10px 0 20px 0; color: #ffaa00; }\n        #captcha-status.uau-status-ok { color: #00ff88; }\n        #uau-captcha-wrap {\n            display: flex; justify-content: center; align-items: center;\n            margin: 10px 0 30px 0; width: 100%; min-height: 70px; pointer-events: auto;\n        }\n        #uau-captcha-iframe {\n            width: 320px; height: 120px; border: 0; background: transparent;\n            pointer-events: auto; overflow: hidden;\n        }\n        #uau-redirect-btn {\n            margin: 30px auto 0; padding: 16px 48px; font-size: 1.4em; font-weight: 600;\n            background: #0066cc; border: none; border-radius: 8px; color: #fff; cursor: pointer;\n            transition: background 0.3s ease; display: none; pointer-events: auto;\n        }\n        #uau-redirect-btn:hover { background: #0052a3; }\n    ";
+        document.head.appendChild(style);
+        const overlay = document.createElement("div");
+        overlay.id = "uau-overlay";
+        const title = document.createElement("h1");
+        title.textContent = "F.E.A.R";
+        overlay.appendChild(title);
+        const subtitle = document.createElement("h2");
+        subtitle.textContent = LANG("Forcefully Eliminating Advertising Redirects", "强制消除广告跳转");
+        overlay.appendChild(subtitle);
+        const desc = document.createElement("p");
+        desc.id = "uau-desc";
+        desc.innerHTML = LANG("Bypassing your loot-links URL client-side to bypass IP-Checks...", "在客户端处理 loot-links 链接以绕过 IP 校验…");
+        overlay.appendChild(desc);
+        const countRow = document.createElement("p");
+        countRow.id = "uau-count-row";
+        countRow.innerHTML = LANG("TRW-Server requests done : <span id=\"wkest-count\">0/", "TRW 服务器请求进度：<span id=\"wkest-count\">0/") + (xyznigga || "?") + "</span>";
+        overlay.appendChild(countRow);
+        const captchaStatus = document.createElement("p");
+        captchaStatus.id = "captcha-status";
+        captchaStatus.textContent = LANG("loading captcha...", "正在加载验证码…");
+        overlay.appendChild(captchaStatus);
+        const captchaWrap = document.createElement("div");
+        captchaWrap.id = "uau-captcha-wrap";
+        overlay.appendChild(captchaWrap);
+        const redirectBtn = document.createElement("button");
+        redirectBtn.textContent = LANG("Continue", "继续");
+        redirectBtn.id = "uau-redirect-btn";
+        redirectBtn.onclick = () => {
+          if (unsafeWindow.wokeresponse) {
+            unsafeWindow.location.replace(unsafeWindow.wokeresponse)
+          }
+        };
+        overlay.appendChild(redirectBtn);
+        document.body.appendChild(overlay);
+        bindLootlabsIframeSolvedListener();
+        mountCaptchaIframe();
+        zIndexInterval = setInterval(() => {
+          overlay.style.zIndex = "2147483647"
+        }, 0x1f4)
+      }
+
+      function updateWKestCount() {
+        const counter = document.getElementById("wkest-count");
+        if (counter) {
+          counter.textContent = "" + requestCount + "/" + (xyznigga || "?")
+        }
+      }
+
+      function showRedirectButton(url) {
+        unsafeWindow.wokeresponse = url;
+        const btn = document.getElementById("uau-redirect-btn");
+        if (btn) {
+          btn.style.display = "inline-block"
+        }
+      }
+      console.log("[UAU]: Started!");
+      const originalFetch = unsafeWindow.fetch;
+      unsafeWindow.fetch = async function (...args) {
+        const [resource, opts = {}] = args, url = typeof resource === "string" ? resource : resource.url;
+        if (url.includes("/tc")) {
+          let bodyParsed = null;
+          if (opts.body) {
+            try {
+              bodyParsed = typeof opts.body === "string" ? JSON.parse(opts.body) : opts.body
+            } catch (_) { }
+          }
+          try {
+            const response = await originalFetch(...args),
+              data = await response.clone().json();
+            console.log("[UAU]: Intercepted TC!");
+            let captchaTask = null,
+              captchaUrl = null;
+            if (Array.isArray(data)) {
+              captchaTask = data.find(e => {
+                return e && typeof e.ad_url === "string" && e.ad_url.includes("nerventualken.com/captcha")
+              });
+              if (captchaTask) {
+                console.log("[UAU]: Found captcha task \u2192", captchaTask);
+                currentUrid = captchaTask.urid || currentUrid;
+                currentCat = captchaTask.task_id || currentCat;
+                captchaUrl = captchaTask.ad_url;
+                if (captchaUrl.startsWith("//")) {
+                  captchaUrl = "https:" + captchaUrl
+                }
+                if (!captchaUrl.startsWith("http")) {
+                  captchaUrl = "https://nerventualken.com/captcha?urid=" + captchaTask.urid
+                }
+              } else {
+                console.warn("[UAU]: No captcha task found in /tc response")
+              }
+              data.filter(e => {
+                return typeof e?.postback_url === "string"
+              }).forEach(e => {
+                console.log("PBack done for " + e.postback_url);
+                gmXhr ? gmXhr({
+                  url: e.postback_url,
+                  method: "GET"
+                }) : fetch(e.postback_url)["catch"](() => { })
+              })
+            }
+            if (Array.isArray(data) && data.length > 0x0) {
+              const task = captchaTask || data[0x0],
+                {
+                  urid: uid,
+                  task_id: cat,
+                  action_pixel_url: pixelUrl,
+                  session_id: sid
+                } = task;
+              currentUrid = uid;
+              currentCat = cat;
+              const session = sid || bodyParsed?.session || unsafeWindow.p?.SESSION || unsafeWindow.conf_rew?.session || "",
+                scKey = typeof unsafeWindow.KEY !== "undefined" ? unsafeWindow.KEY : unsafeWindow.conf_rew?.key || bodyParsed?.rkey || unsafeWindow.p?.KEY || "";
+              currentTid = typeof unsafeWindow.TID !== "undefined" ? unsafeWindow.TID : unsafeWindow.conf_rew?.cd || bodyParsed?.tid || unsafeWindow.p?.TID || "0";
+              if (!captchaUrl) {
+                captchaUrl = "https://nerventualken.com/captcha?urid=" + encodeURIComponent(currentUrid || "")
+              }
+              setTimeout(() => {
+                createUAUOverlay(captchaUrl)
+              }, 0x190);
+              data.forEach((t, i) => {
+                if (t.task_id) {
+                  fetch("https://enaightdecipie.com/?event=task_clicked&session_id=" + t.task_id + "&info=" + (i + 0x1))["catch"](() => { })
+                }
+              });
+              const shard = parseInt(String(uid).slice(-0x5)) % 0x3;
+              console.log("[UAU]: Started WS...");
+              const wsDoma = typeof unsafeWindow.INCENTIVE_SERVER_DOMAIN !== "undefined" ? unsafeWindow.INCENTIVE_SERVER_DOMAIN : "onsultingco.com",
+                beDoma = typeof unsafeWindow.INCENTIVE_SYNCER_DOMAIN !== "undefined" ? unsafeWindow.INCENTIVE_SYNCER_DOMAIN : "nismscoldnesfspu.org",
+                isLoot = location.href.includes("loot") ? "1" : "0",
+                wsUrl = "wss://" + shard + "." + wsDoma + "/c?uid=" + uid + "&cat=" + cat + "&key=" + scKey + "&session_id=" + session + "&is_loot=" + isLoot + "&tid=" + currentTid,
+                ws = new WebSocket(wsUrl);
+              let pingInterval;
+              ws.onopen = () => {
+                pingInterval = setInterval(() => {
+                  ws.send("0");
+                  requestCount++;
+                  updateWKestCount()
+                }, 0x2710)
+              };
+              ws.onclose = () => {
+                console.log("ws closed");
+                const el = document.getElementById("wkest-count");
+                if (el) {
+                  el.textContent = LANG("Done!", "已完成！")
+                }
+                clearInterval(pingInterval)
+              };
+              ws.onerror = () => {
+                console.log("ws error");
+                const el = document.getElementById("wkest-count");
+                if (el) {
+                  el.textContent = LANG("websocket error! please refresh the page", "WebSocket 错误！请刷新页面")
+                }
+                clearInterval(pingInterval)
+              };
+              ws.onmessage = e => {
+                console.log("[UAU]: WS Message:", e.data);
+                if (typeof e.data === "string" && e.data.startsWith("r:")) {
+                  const encrypted = e.data.replace(new RegExp("^r:", ""), "").trim(),
+                    dest = xorDecrypt(encrypted, 0x5);
+                  ws.close();
+                  if (dest.startsWith("http")) {
+                    showRedirectButton(dest)
+                  }
+                }
+              };
+              if (navigator.sendBeacon) {
+                navigator.sendBeacon("https://" + shard + "." + wsDoma + "/st?uid=" + uid + "&cat=" + cat)
+              }
+              if (pixelUrl) {
+                fetch(pixelUrl.startsWith("//") ? "https:" + pixelUrl : pixelUrl)["catch"](() => { })
+              }
+              fetch("https://" + beDoma + "/td?ac=auto_complete&urid=" + uid + "&cat=" + cat + "&tid=" + currentTid)["catch"](() => { })
+            } else {
+              setTimeout(() => {
+                createUAUOverlay(captchaUrl || void 0x0)
+              }, 0x190)
+            }
+            return response
+          } catch (err) {
+            console.error("Bypass error:", err);
+            return originalFetch(...args)
+          }
+        }
+        return originalFetch(...args)
+      }
+    }
+  }
+  return
+}
+
+
+
+
 
 (function () {
   'use strict';
 
-  const Config = {
-    // ===== 解锁模式 =====
-    // 'manual': 像真人一样滚动、移动鼠标、带随机延迟点击页面按钮（不调用解锁接口，规避检测）
-    // 'auto':   直接调用接口/远程服务自动完成
-    mode: 'manual',
-
-    // ===== Linkvertise（仅 auto 模式） =====
-    linkvertise: {
-      useLocal: true,          // true: 本地 GraphQL 直连；false: 交给远程解锁
-      maxSteps: 24,            // 最多处理的任务步数
-      retries: 2,              // 本地失败后的重试次数
-    },
-
-    // ===== 远程解锁服务（仅 auto 模式：LootLabs / Work.ink 等，也作为 Linkvertise 后备） =====
-    remote: {
-      enabled: true,
-      endpoint: 'https://trw.lat/api/bypass',
-      origin: 'Userscript',
-      mode: 'stream',
-      waitSeconds: 5,          // 请求前等待秒数，避免请求过快被检测
-      secureMode: false,        // true 时固定等待 15 秒（同 F.E.A.R SecureMode）
-      retries: 0,              // 失败重试次数，0 表示只尝试一次
-      fallbackOnLocalError: true, // Linkvertise 本地失败后自动切换远程
-    },
-
-    // ===== Rekonise 页面点击 =====
-    rekonise: {
-      settleMs: 700,           // 页面稳定后再开始点击
-      clickCooldownMs: 600,    // 两次点击最小间隔
-      unlockTimeoutMs: 8000,   // 等待解锁结果的超时
-      maxUnlockAttempts: 2,    // 解锁按钮最多点击次数
-    },
-
-    // ===== 通用界面 / 行为 =====
-    ui: {
-      tickMs: 400,             // 状态轮询间隔
-      showPanel: true,         // 显示右下角状态面板
-      autoOpen: true,          // 解锁后自动在新标签页打开结果
-      human: {                 // manual 模式的拟人节奏
-        minDelayMs: 700,       // 点击前最短等待
-        maxDelayMs: 1800,      // 点击前最长等待
-        hoverMs: 250,          // 悬停多久后按下
-      },
-    },
-
-    debug: false,              // true 时在控制台输出调试信息
-  };
-
-  function isManualMode() {
-    return String(Config.mode || '').toLowerCase() === 'manual';
-  }
-
-  function cfgNumber(value, fallback, min) {
-    const n = Number(value);
-    return Number.isFinite(n) && n >= min ? n : fallback;
-  }
-
-  function debugLog() {
-    if (!Config.debug) return;
-    try { console.log.apply(console, ['[Universal Auto Unlock]'].concat(Array.prototype.slice.call(arguments))); } catch (e) { /* ignore */ }
+  if (CONFIG.SecureMode) {
+    CONFIG.wait = 15;
   }
 
   function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    const wait_promise = new Promise(function (resolve) {
+      setTimeout(resolve, ms);
+    });
+    return wait_promise;
   }
 
-  function randomBetween(min, max) {
-    const lo = cfgNumber(min, 0, 0);
-    const hi = Math.max(lo, cfgNumber(max, lo, 0));
-    return lo + Math.random() * (hi - lo);
+  function randomPath() {
+    const path = "/" + crypto.randomUUID();
+    return path;
   }
 
-  const humanCursor = { x: 0, y: 0, ready: false };
+  function showResultPage(ref) {
+    const destination = atob(ref);
+    const first_path = randomPath();
+    history.replaceState(null, null, first_path);
 
-  // manual 模式：滚动到可见区域、移动鼠标、悬停、按下/松开，再触发点击。
-  async function humanClick(el) {
-    const doc = el.ownerDocument || document;
-    const win = doc.defaultView || window;
-    const human = Config.ui.human || {};
-    try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }); }
-    catch (e) { try { el.scrollIntoView(); } catch (e2) { /* ignore */ } }
+    const path_timer = 1000 + Math.random() * 500;
+    setInterval(function () {
+      const next_path = randomPath();
+      history.replaceState(null, null, next_path);
+    }, path_timer);
 
-    await sleep(randomBetween(human.minDelayMs, human.maxDelayMs));
+    const page_html = "<!DOCTYPE html><html><head><title>Universal Auto Unlock</title>" +
+      "<style>body{font-family:Arial,sans-serif;background:#1a1a1a;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;color:#e0e0e0}h2{font-size:2.5em;margin-bottom:10px}p{font-size:1.2em;text-align:center;margin:5px 0}button{font-size:1.5em;padding:15px 30px;background:#333;color:#e0e0e0;border:none;border-radius:8px;cursor:pointer;transition:transform .2s,background .2s}button:hover{transform:scale(1.05);background:#4a4a4a}button:disabled{background:#555;color:#999;cursor:not-allowed}#countdown{font-size:1.3em;margin-bottom:10px}</style>" +
+      "</head><body>" + LANG("<h2>Universal Auto Unlock</h2><p>Click the button below to proceed.</p>", "<h2>Universal Auto Unlock</h2><p>点击下方按钮继续。</p>") +
+      "<div id=\"countdown\"></div><button id=\"nextBtn\">Next</button></body></html>";
+    document.documentElement.innerHTML = page_html;
 
-    const rect = el.getBoundingClientRect();
-    const x = rect.left + rect.width * (0.35 + Math.random() * 0.3);
-    const y = rect.top + rect.height * (0.35 + Math.random() * 0.3);
-    if (!humanCursor.ready) {
-      humanCursor.x = (win.innerWidth || 1024) * (0.2 + Math.random() * 0.6);
-      humanCursor.y = (win.innerHeight || 768) * (0.2 + Math.random() * 0.6);
-      humanCursor.ready = true;
-    }
+    setTimeout(function () {
+      const countdown_el = document.getElementById("countdown");
+      const next_button = document.getElementById("nextBtn");
 
-    const MouseEvt = win.MouseEvent || MouseEvent;
-    const steps = 6;
-    for (let i = 1; i <= steps; i++) {
-      const px = humanCursor.x + (x - humanCursor.x) * (i / steps) + (Math.random() - 0.5) * 4;
-      const py = humanCursor.y + (y - humanCursor.y) * (i / steps) + (Math.random() - 0.5) * 4;
-      try { doc.dispatchEvent(new MouseEvt('mousemove', { bubbles: true, clientX: px, clientY: py })); } catch (e) { /* ignore */ }
-      await sleep(randomBetween(18, 55));
-    }
-    humanCursor.x = x;
-    humanCursor.y = y;
-
-    const eventOpts = { bubbles: true, cancelable: true, view: win, clientX: x, clientY: y, button: 0 };
-    try { el.dispatchEvent(new MouseEvt('mouseover', eventOpts)); } catch (e) { /* ignore */ }
-    try { el.dispatchEvent(new MouseEvt('mouseenter', eventOpts)); } catch (e) { /* ignore */ }
-    try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
-
-    const hoverMs = cfgNumber(human.hoverMs, 250, 0);
-    await sleep(randomBetween(hoverMs, hoverMs + 350));
-
-    try { el.dispatchEvent(new MouseEvt('mousedown', eventOpts)); } catch (e) { /* ignore */ }
-    await sleep(randomBetween(45, 130));
-    try { el.dispatchEvent(new MouseEvt('mouseup', eventOpts)); } catch (e) { /* ignore */ }
-    try { el.click(); } catch (e) { /* ignore */ }
-    await sleep(randomBetween(250, 700));
-  }
-
-  function clickElement(el) {
-    if (!el) return;
-    if (!isManualMode()) {
-      el.click();
-      return;
-    }
-    return humanClick(el);
-  }
-
-  const OPEN_EVENT = 'universal-auto-unlock:open';
-  const TICK_MS = cfgNumber(Config.ui.tickMs, 400, 100);
-  const SETTLE_MS = cfgNumber(Config.rekonise.settleMs, 700, 0);
-  const CLICK_COOLDOWN_MS = cfgNumber(Config.rekonise.clickCooldownMs, 600, 0);
-  const UNLOCK_TIMEOUT_MS = cfgNumber(Config.rekonise.unlockTimeoutMs, 8000, 500);
-  const MAX_UNLOCK_ATTEMPTS = Math.max(1, Math.floor(cfgNumber(Config.rekonise.maxUnlockAttempts, 2, 1)));
-
-  const pageWin = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
-
-  const state = {
-    active: false,
-    providerId: null,
-    providerLabel: '',
-    startedAt: 0,
-    status: '',
-    steps: [],
-    doneCount: 0,
-    total: 0,
-    result: null,
-    links: [],
-    lastClickAt: 0,
-    busy: false,
-    unlockClicks: 0,
-    unlockClickedAt: 0,
-    unlockInFlight: false,
-    unlockRetryAt: 0,
-    unlockDone: false,
-    panel: null,
-    panelDismissed: false,
-    lastRenderKey: '',
-  };
-
-  // ---------- 新标签页打开与 window.open 接管 ----------
-
-  function openTab(url, active) {
-    if (Config.ui.autoOpen === false) return;
-    try {
-      if (typeof GM_openInTab === 'function') {
-        GM_openInTab(url, { active: !!active, insert: true });
-        return;
-      }
-    } catch (e) { /* fall through */ }
-    try {
-      const a = document.createElement('a');
-      a.href = url;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    } catch (e) { /* ignore */ }
-  }
-
-  // 在页面上下文中执行：合成点击触发的 window.open 会被弹窗拦截，这里转交给 GM_openInTab。
-  function pageHook() {
-    if (window.__universalUnlockHooked) return;
-    var nativeOpen = window.open;
-    window.__universalUnlockHooked = true;
-    window.open = function (url, target, features) {
-      var href = '';
-      try { href = url == null ? '' : String(url); } catch (e) {}
-      if (/^https?:\/\//i.test(href) || href.charAt(0) === '/') {
-        try {
-          document.dispatchEvent(new CustomEvent('universal-auto-unlock:open', { detail: href }));
-          return {
-            closed: false,
-            focus: function () {},
-            blur: function () {},
-            close: function () {},
-            location: { href: href },
-          };
-        } catch (e) { /* fall through */ }
-      }
-      return nativeOpen ? nativeOpen.call(window, url, target, features) : null;
-    };
-  }
-
-  function installOpenHook() {
-    try {
-      const s = document.createElement('script');
-      s.textContent = '(' + pageHook.toString() + ')();';
-      (document.head || document.documentElement).appendChild(s);
-      s.remove();
-    } catch (e) { /* ignore */ }
-
-    let hooked = false;
-    try { hooked = pageWin.__universalUnlockHooked === true; } catch (e) { /* ignore */ }
-    if (hooked) return;
-
-    // 注入被 CSP 拦截时的后备方案
-    try {
-      const nativeOpen = pageWin.open ? pageWin.open.bind(pageWin) : null;
-      pageWin.open = function (url, target, features) {
-        const raw = url == null ? '' : String(url);
-        if (/^https?:\/\//i.test(raw)) {
-          handleOpenRequest(raw);
-          return { closed: false, focus() {}, blur() {}, close() {} };
+      next_button.addEventListener("click", function () {
+        if (!next_button.disabled && destination) {
+          window.open(destination);
         }
-        return nativeOpen ? nativeOpen(url, target, features) : null;
-      };
-    } catch (e) { /* ignore */ }
-  }
-
-  function handleOpenRequest(raw) {
-    let href;
-    try { href = new URL(raw, location.href).href; } catch (e) { return; }
-    if (!/^https?:\/\//i.test(href)) return;
-
-    const final = state.unlockInFlight;
-    state.links.push({ url: href, final });
-    if (final) {
-      state.unlockInFlight = false;
-      state.unlockDone = true;
-      state.status = Config.ui.autoOpen === false ? '已解锁，结果已显示在面板中。' : '已解锁，下载链接已在新标签页打开。';
-    }
-    openTab(href, final);
-    render();
-  }
-
-  function onOpenEvent(event) {
-    let raw = '';
-    try { raw = String(event && event.detail != null ? event.detail : ''); } catch (e) { return; }
-    handleOpenRequest(raw);
-  }
-
-  // ---------- 平台适配器 ----------
-  //
-  // 新增平台（Linkvertise / LootLabs / AdMaven 等）时向 AUTO_PROVIDERS 或 MANUAL_PROVIDERS 追加对象：
-  //   { id, label, match(location) => boolean, snapshot(document) }
-  // snapshot 返回 null 表示当前页面不是该平台的解锁页；否则返回：
-  //   {
-  //     steps: [{ name, state: 'done' | 'loading' | 'pending', action?: () => void }],
-  //     canUnlock: boolean,
-  //     unlock: () => void,
-  //     waitMessage?: string,               // 可选：等待中的提示语
-  //     result?: { kind: 'text', value }    // 可选：结果不是新标签链接时的文本结果
-  //   }
-
-  function stepLabel(btn) {
-    if (!btn) return '';
-    const raw = (btn.getAttribute('aria-label') || btn.textContent || '').trim();
-    return raw
-      .replace(/\.\s*(Completed|Done|Checking)\s*$/i, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  function isOverlayDialogOpen(doc) {
-    return !!doc.querySelector('.cdk-overlay-container mat-dialog-container, .cdk-overlay-container .mat-mdc-dialog-container');
-  }
-
-  const REKONISE = {
-    id: 'rekonise',
-    label: 'Rekonise',
-    match(loc) {
-      return /^(www\.)?rekonise\.com$/i.test(loc.hostname);
-    },
-    snapshot(doc) {
-      // 仅限真正的解锁详情页；首页/营销页里的演示组件不算。
-      const root = doc.querySelector(
-        'app-social-unlock-detail-page app-social-unlock, app-social-unlock-custom-slug-detail-page app-social-unlock'
-      );
-      if (!root) return null;
-
-      const steps = [];
-      let waitMessage = '';
-
-      const stepEls = root.querySelectorAll(
-        'app-action-button, app-sponsored-ad-button, .email-button-wrapper, app-watch-video'
-      );
-
-      stepEls.forEach((el) => {
-        const tag = el.tagName.toLowerCase();
-
-        if (tag === 'app-action-button') {
-          const btn = el.querySelector('button');
-          const done = el.classList.contains('completed') ||
-            !!el.querySelector('.action-button-wrapper.completed') ||
-            /\.\s*Completed$/i.test((btn && btn.getAttribute('aria-label')) || '');
-          const loading = !done && (!!btn && (btn.getAttribute('aria-busy') === 'true' || /Checking…/.test(el.textContent || '')));
-          const clickable = !done && !loading && !el.classList.contains('step-upcoming') && !!btn && !btn.disabled;
-          steps.push({
-            name: stepLabel(btn) || '步骤',
-            state: done ? 'done' : loading ? 'loading' : 'pending',
-            action: clickable ? () => clickElement(btn) : null,
-          });
-          return;
-        }
-
-        if (tag === 'app-sponsored-ad-button') {
-          const btn = el.querySelector('button');
-          const label = (btn && btn.getAttribute('aria-label')) || '';
-          const done = !!el.querySelector('.sponsored-step.completed') || /\.\s*Done$/i.test(label);
-          const loading = !done && (!!btn && (btn.getAttribute('aria-busy') === 'true' || /\.\s*Checking$/i.test(label)));
-          const clickable = !done && !loading && !el.classList.contains('step-upcoming') && !!btn && !btn.disabled;
-          steps.push({
-            name: stepLabel(btn) || 'Sponsored',
-            state: done ? 'done' : loading ? 'loading' : 'pending',
-            action: clickable ? () => clickElement(btn) : null,
-          });
-          return;
-        }
-
-        if (tag === 'app-watch-video') {
-          const done = !!el.querySelector('.wv-check');
-          const openBtn = el.querySelector('button.wv-open');
-          if (!done && !openBtn) {
-            waitMessage = '等待视频观看完成；若视频没有自动播放，请手动点击播放。';
-          }
-          steps.push({
-            name: 'Watch video',
-            state: done ? 'done' : openBtn ? 'pending' : 'loading',
-            action: !done && openBtn ? () => clickElement(openBtn) : null,
-          });
-          return;
-        }
-
-        // .email-button-wrapper：邮箱步骤需在弹窗中手动填写，脚本只负责打开弹窗并等待。
-        const btn = el.querySelector('button');
-        const done = !!el.querySelector('.email-check-icon');
-        const loading = !done && !!el.querySelector('app-spinner');
-        const clickable = !done && !loading && !el.classList.contains('step-upcoming') && !!btn && !btn.disabled;
-        if (loading && isOverlayDialogOpen(doc)) {
-          waitMessage = '请在弹出的窗口中填写邮箱并提交，脚本会自动继续。';
-        }
-        steps.push({
-          name: stepLabel(btn) || 'Join email list',
-          state: done ? 'done' : loading ? 'loading' : 'pending',
-          action: clickable ? () => clickElement(btn) : null,
-        });
       });
 
-      let result = null;
-      const snippetEl = doc.querySelector('app-snippet-unlock-modal code');
-      if (snippetEl) result = { kind: 'text', value: snippetEl.textContent || '' };
+      const destination_has_hash = destination.includes("hash=");
+      if (destination_has_hash) {
+        countdown_el.style.color = "red";
+        countdown_el.style.fontWeight = "bold";
+        let seconds_left = 8;
+        countdown_el.textContent = LANG("YOU HAVE EXACTLY ", "哈希过期前你只有 ") + seconds_left + LANG(" SECONDS TO CLICK THE BUTTON BEFORE YOUR HASH EXPIRES", " 秒点击按钮");
 
-      const cta = root.querySelector('button.cta-button');
-      const allDone = steps.every((s) => s.state === 'done');
+        const countdown_timer = setInterval(function () {
+          seconds_left = seconds_left - 1;
+          if (seconds_left > 0) {
+            countdown_el.textContent = LANG("YOU HAVE EXACTLY ", "哈希过期前你只有 ") + seconds_left + LANG(" SECONDS TO CLICK THE BUTTON BEFORE YOUR HASH EXPIRES", " 秒点击按钮");
+          } else {
+            countdown_el.textContent = LANG("THE HASH IS INVALID AND IF YOU CLICK YOU WILL BE DETECTED, STARTING BYPASS AGAIN...", "哈希已失效，点击将被检测，正在重新开始解锁…");
+            countdown_el.style.color = "";
+            countdown_el.style.fontWeight = "";
+            next_button.disabled = true;
 
-      return {
-        steps,
-        waitMessage,
-        result,
-        canUnlock: allDone && !!cta && !cta.disabled,
-        unlock: () => clickElement(cta),
-      };
-    },
-  };
+            clearInterval(countdown_timer);
 
-  function makeLinkvertiseProvider() {
-    const GQL_URL = 'https://publisher.linkvertise.com/graphql';
-    const Q_CONTENT = [
-      'query getContent($identifier: PublicLinkIdentificationInput!) {',
-      '  getContent(input: $identifier) {',
-      '    ... on ContentAccessTaskSet { __typename tasks { __typename id ... on WaitTask { status adsTotal } ... on AdTask { status adIndex adsTotal } ... on PremiumTask { status } } }',
-      '    ... on DetailPageTargetData { type url paste }',
-      '  }',
-      '}',
-    ].join('\n');
-    const Q_COMPLETE = [
-      'mutation completeTask($identifier: PublicLinkIdentificationInput!, $task_id: String!, $task_args: TaskArgument) {',
-      '  completeTask(input: $identifier, task_id: $task_id, task_args: $task_args) {',
-      '    id ... on AdTask { __typename status } ... on WaitTask { __typename status } ... on PremiumTask { __typename status }',
-      '  }',
-      '}',
-    ].join('\n');
+            setTimeout(function () {
+              location.replace(GM_getValue("bypassUrl"));
+            }, 3500);
 
-    let job = null;
-
-    function parse(loc) {
-      if (!/^(www\.)?linkvertise\.com$/i.test(loc.hostname)) return null;
-      const m = (loc.pathname || '').match(/^\/(?:access\/)?(\d+)\/([^/]+)\/?$/);
-      if (!m) return null;
-      return { key: loc.pathname + loc.search, userId: m[1], slug: decodeURIComponent(m[2]) };
-    }
-
-    function gql(operationName, query, variables) {
-      const doFetch = pageWin && typeof pageWin.fetch === 'function' ? pageWin.fetch.bind(pageWin) : fetch;
-      return doFetch(GQL_URL, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ operationName, query, variables }),
-      }).then((res) => {
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return res.json();
-      }).then((json) => {
-        if (json && json.errors && json.errors.length) throw new Error(json.errors[0].message || 'GraphQL 错误');
-        return json && json.data;
-      });
-    }
-
-    function uid() {
-      try { return crypto.randomUUID().replace(/-/g, '').slice(0, 16); }
-      catch (e) { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
-    }
-
-    async function run(current) {
-      const ident = { userIdAndUrl: { user_id: current.userId, url: current.slug } };
-      const maxSteps = Math.max(1, Math.floor(cfgNumber(Config.linkvertise.maxSteps, 24, 1)));
-      const maxAttempts = 1 + Math.max(0, Math.floor(cfgNumber(Config.linkvertise.retries, 2, 0)));
-      let failures = 0;
-      while (!current.cancelled && !current.result && job === current) {
-        try {
-          let resolved = false;
-          for (let guard = 0; guard < maxSteps && !current.cancelled && job === current; guard++) {
-            const data = await gql('getContent', Q_CONTENT, { identifier: ident });
-            const content = data && data.getContent;
-            if (!content) throw new Error('空响应');
-            if (content.url || content.paste) {
-              current.result = content.type === 'TEXT' || (!content.url && content.paste)
-                ? { kind: 'text', value: String(content.paste || '') }
-                : { kind: 'link', value: String(content.url) };
-              if (!current.completed.length) current.completed.push('读取解锁结果');
-              current.active = '';
-              current.message = '已解锁。';
-              resolved = true;
-              break;
-            }
-            const tasks = Array.isArray(content.tasks) ? content.tasks : [];
-            const task = tasks.find((t) => t && t.status === 'IN_PROGRESS' && (t.__typename === 'AdTask' || t.__typename === 'WaitTask'));
-            if (!task) {
-              await sleep(600);
-              continue;
-            }
-            const label = task.__typename === 'AdTask'
-              ? '广告步骤 ' + (task.adIndex || '?') + '/' + (task.adsTotal || '?')
-              : '等待验证';
-            current.active = label;
-            current.message = '正在完成：' + label + '…';
-            const res = await gql('completeTask', Q_COMPLETE, {
-              identifier: ident,
-              task_id: task.id,
-              task_args: { action_id: uid() },
-            });
-            const done = res && res.completeTask;
-            if (!done || done.status !== 'DONE') throw new Error('任务未完成');
-            current.completed.push(label);
-            current.active = '读取解锁结果…';
-            current.message = '已完成：' + label + '，正在读取最终链接…';
           }
-          if (resolved) break;
-          if (!current.cancelled && job === current) throw new Error('步骤数量超出预期');
-        } catch (err) {
-          failures += 1;
-          const reason = err && err.message ? err.message : '未知错误';
-          if (failures >= maxAttempts) {
-            if (Config.remote.enabled !== false && Config.remote.fallbackOnLocalError !== false) {
-              current.fallback = startRemoteJob('lt:' + current.key, current.url, 'Linkvertise', current.completed);
-              current.active = '';
-              current.message = '本地接口失败（' + reason + '），已切换远程解锁…';
-              debugLog('Linkvertise 本地失败，切换远程解锁', reason);
-              break;
-            }
-            current.failed = true;
-            current.active = '请求失败';
-            current.message = '解锁失败：' + reason + '。请刷新页面重试。';
-            break;
-          }
-          current.active = '重试中';
-          current.message = '接口请求失败（' + reason + '），正在重试 ' + failures + '/' + (maxAttempts - 1) + '…';
-          await sleep(1200 * failures);
-        }
+        }, 1000);
+      } else {
+        countdown_el.style.display = "none";
       }
-    }
-
-    return {
-      id: 'linkvertise',
-      label: 'Linkvertise',
-      match(loc) {
-        return !!parse(loc);
-      },
-      snapshot() {
-        const parsed = parse(location);
-        if (!parsed) {
-          if (job) {
-            job.cancelled = true;
-            if (job.fallback) cancelRemoteJob(job.fallback);
-            job = null;
-          }
-          return null;
-        }
-        if (!job || job.key !== parsed.key) {
-          if (job) {
-            job.cancelled = true;
-            if (job.fallback) cancelRemoteJob(job.fallback);
-          }
-          job = {
-            key: parsed.key,
-            url: location.href,
-            userId: parsed.userId,
-            slug: parsed.slug,
-            completed: [],
-            active: '连接 Linkvertise…',
-            message: '正在请求解锁步骤…',
-            result: null,
-            fallback: null,
-            failed: false,
-            cancelled: false,
-          };
-          run(job);
-        }
-        if (job.fallback) return buildRemoteSnapshot(job.fallback);
-
-        const steps = job.completed.map((name) => ({ name, state: 'done' }));
-        if (!job.result) steps.push({ name: job.active || '处理中…', state: 'loading' });
-        return {
-          steps,
-          canUnlock: false,
-          unlock: null,
-          waitMessage: job.message,
-          result: job.result,
-        };
-      },
-    };
+    }, 100);
   }
 
-  const LINKVERTISE = makeLinkvertiseProvider();
-
-  // ---------- 远程解锁（LootLabs / Work.ink 等，以及 Linkvertise 后备） ----------
-
-  let remoteJob = null;
-
-  function remotePlatform(loc) {
-    const host = String(loc.hostname || '').toLowerCase();
-    const path = String(loc.pathname || '');
-    if (/^(www\.)?linkvertise\.com$/i.test(host)) {
-      if (Config.linkvertise.useLocal !== false) return null;
-      if (!/^\/(?:access\/)?\d+\/[^/]+\/?$/.test(path)) return null;
-      return { key: 'linkvertise', label: 'Linkvertise' };
-    }
-    if (host === 'work.ink' || host === 'www.work.ink') {
-      if (/^\/token(\/|$)/i.test(path)) return null;
-      return { key: 'workink', label: 'Work.ink' };
-    }
-    if (/(^|\.)(lootlabs\.gg|loot-link\.com|loot-links\.com|lootlinks\.co|lootlink\.com|lootdest\.org|lootdest\.com|loot-labs\.com)$/i.test(host)) {
-      return { key: 'lootlabs', label: 'LootLabs' };
-    }
-    if (/(^|\.)(cuty\.io|cety\.app|cuttty\.com|lockr\.(so|net|to)|link-unlock\.com)$/i.test(host)) {
-      return { key: 'others', label: host.replace(/^www\./i, '') };
-    }
-    return null;
+  function appendLog(output, message) {
+    const line = document.createElement("div");
+    line.textContent = "> " + message;
+    line.style.cssText = "margin-bottom:4px;color:#00e5a0;";
+    output.appendChild(line);
+    output.scrollTop = output.scrollHeight;
   }
 
-  function remoteWaitMs() {
-    const seconds = Config.remote.secureMode
-      ? 15
-      : Math.max(0, cfgNumber(Config.remote.waitSeconds, 0, 0));
-    return seconds * 1000;
-  }
-
-  function cancelRemoteJob(target) {
-    if (!target) return;
-    target.cancelled = true;
-    if (remoteJob === target) remoteJob = null;
-  }
-
-  function startRemoteJob(key, url, label, seedCompleted) {
-    if (remoteJob && remoteJob.key === key && !remoteJob.result && !remoteJob.failed && !remoteJob.cancelled) {
-      return remoteJob;
-    }
-    if (remoteJob) remoteJob.cancelled = true;
-    const job = {
-      key: key,
-      url: url,
-      label: label || '远程解锁',
-      completed: Array.isArray(seedCompleted) ? seedCompleted.slice() : [],
-      active: '准备远程解锁',
-      message: '准备请求远程解锁服务…',
-      result: null,
-      failed: false,
-      cancelled: false,
-    };
-    remoteJob = job;
-    runRemoteJob(job);
-    return job;
-  }
-
-  function buildRemoteSnapshot(job) {
-    const steps = job.completed.map((name) => ({ name, state: 'done' }));
-    if (!job.result) steps.push({ name: job.active || '远程解锁中…', state: 'loading' });
-    return {
-      steps,
-      canUnlock: false,
-      unlock: null,
-      waitMessage: job.message,
-      result: job.result,
-    };
-  }
-
-  async function requestRemoteBypass(job) {
-    const endpoint = new URL(Config.remote.endpoint || 'https://trw.lat/api/bypass', location.href);
-    endpoint.searchParams.set('url', job.url);
-    endpoint.searchParams.set('mode', Config.remote.mode || 'stream');
-    endpoint.searchParams.set('origin', Config.remote.origin || 'Userscript');
-    const doFetch = pageWin && typeof pageWin.fetch === 'function' ? pageWin.fetch.bind(pageWin) : fetch;
-    const res = await doFetch(endpoint.href, { method: 'GET', credentials: 'omit' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-
-    const handleEvent = (ev) => {
-      if (!ev || typeof ev !== 'object') return false;
-      if (ev.status === 'success' && ev.success) {
-        const value = String(ev.result == null ? '' : ev.result);
-        job.result = /^https?:\/\//i.test(value) ? { kind: 'link', value } : { kind: 'text', value };
-        if (!job.completed.length) job.completed.push(job.label + ' 远程解锁');
-        job.active = '';
-        job.message = '已解锁。';
-        return true;
-      }
-      if (ev.status === 'error') throw new Error(ev.result || '远程服务返回错误');
-      if (ev.status === 'verbose' && ev.message) job.message = String(ev.message);
-      else if (ev.status === 'processing' || ev.status === 'started') job.message = '远程服务处理中…';
-      return false;
-    };
-
-    const handleLine = (line) => {
-      if (!line || !line.startsWith('data:')) return false;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') return false;
-      let ev;
-      try { ev = JSON.parse(payload); } catch (e) { return false; }
-      return handleEvent(ev);
-    };
-
-    if (!res.body || typeof res.body.getReader !== 'function') {
-      const text = await res.text();
-      for (const line of text.split(/\r?\n/)) {
-        if (handleLine(line)) return;
-      }
-      throw new Error('远程服务没有返回结果');
-    }
-
-    const reader = res.body.getReader();
+  async function readBypassStream(response, output, original_url) {
+    const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = '';
+    let buffer = "";
+
     while (true) {
       const chunk = await reader.read();
-      if (chunk.done) break;
-      buffer += decoder.decode(chunk.value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || '';
+      if (chunk.done) {
+        break;
+      }
+
+      const piece = decoder.decode(chunk.value, { stream: true });
+      buffer = buffer + piece;
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+
       for (const line of lines) {
-        if (handleLine(line)) {
-          try { reader.cancel(); } catch (e) { /* ignore */ }
-          return;
+        const is_data_line = line.startsWith("data: ");
+        if (!is_data_line) {
+          continue;
+        }
+
+        let event_data = null;
+        try {
+          const payload_text = line.slice(6);
+          event_data = JSON.parse(payload_text);
+        } catch (parse_error) {
+          continue;
+        }
+
+        if (event_data.status === "processing") {
+          appendLog(output, LANG("Backend is still working on it... (", "后端仍在处理中…（") + event_data.status + "s)");
+        } else if (event_data.status === "verbose" && event_data.message) {
+          appendLog(output, event_data.message);
+        } else if (event_data.status === "success" && event_data.success) {
+          appendLog(output, LANG("Bypass success, redirecting...", "解锁成功，正在跳转…"));
+          await sleep(1000);
+
+          const host = new URL(original_url).hostname;
+          const stored_result = btoa(event_data.result);
+
+          GM_setValue(CONFIG.REFParamtr, stored_result);
+
+          const return_url = "https://" + host + "/cdn-cgi/trace";
+          window.location.href = return_url;
+          return true;
+        } else if (event_data.status === "error") {
+          appendLog(output, LANG("Failed: ", "失败：") + event_data.result);
+          return true;
         }
       }
     }
-    if (buffer && handleLine(buffer)) return;
-    throw new Error('远程服务没有返回结果');
+
+    return true;
   }
 
-  async function runRemoteJob(job) {
-    const waitMs = remoteWaitMs();
-    if (waitMs > 0) {
-      const waitStart = Date.now();
-      while (!job.cancelled) {
-        const left = Math.ceil((waitMs - (Date.now() - waitStart)) / 1000);
-        if (left <= 0) break;
-        job.active = '等待 ' + left + ' 秒';
-        job.message = '等待 ' + left + ' 秒后请求远程解锁服务…';
-        await sleep(250);
-      }
+  async function runTrwPage() {
+    const is_trw_trace = location.href.includes("https://trw.lat/cdn-cgi/trace");
+    if (!is_trw_trace) {
+      return false;
     }
-    if (job.cancelled) return;
 
-    const retries = Math.max(0, Math.floor(cfgNumber(Config.remote.retries, 0, 0)));
-    const maxAttempts = 1 + retries;
-    for (let attempt = 1; attempt <= maxAttempts && !job.cancelled && !job.result; attempt++) {
-      try {
-        job.active = '远程服务解锁中';
-        job.message = attempt > 1 ? '正在重试远程解锁（' + attempt + '/' + maxAttempts + '）…' : '正在请求远程解锁服务…';
-        await requestRemoteBypass(job);
-        if (!job.result) throw new Error('远程服务没有返回结果');
-      } catch (err) {
-        const reason = err && err.message ? err.message : '未知错误';
-        debugLog('远程解锁失败', job.url, reason);
-        if (job.cancelled) return;
-        if (attempt >= maxAttempts) {
-          job.failed = true;
-          job.active = '远程解锁失败';
-          job.message = '解锁失败：' + reason + '。';
-          return;
+    while (!document.body) {
+      await sleep(50);
+    }
+
+    const toBypassUrl = GM_getValue("bypassUrl")
+
+    document.body.innerHTML = "";
+    document.body.style.cssText = "margin:0;padding:0;background:#0a0a0a;";
+
+    const console_box = document.createElement("div");
+    console_box.style.cssText = "position:fixed;top:0;left:0;width:100vw;height:100vh;background:#0a0a0a;color:#e0e0e0;font-family:monospace;overflow:hidden;display:flex;flex-direction:column;";
+
+    const header = document.createElement("div");
+    header.style.cssText = "padding:12px;border-bottom:1px solid #2a2a2a;background:#111;font-size:0.9em;";
+    header.textContent = LANG("Universal Auto Unlock Sandbox ", "Universal Auto Unlock 沙盒");
+
+    const output = document.createElement("div");
+    output.style.cssText = "flex:1;overflow-y:auto;padding:12px;font-size:0.85em;line-height:1.6;";
+
+    console_box.appendChild(header);
+    console_box.appendChild(output);
+    document.body.appendChild(console_box);
+
+    try {
+      appendLog(output, LANG("Setting up SandBox...", "正在初始化沙盒…"));
+
+      vmRunner()
+
+      const wait_ms = CONFIG.wait * 1000;
+      const wait_started = Date.now();
+      const wait_line = document.createElement("div");
+      wait_line.style.cssText = "margin-bottom:4px;color:#00e5a0;";
+      output.appendChild(wait_line);
+
+      function paint_wait() {
+        const elapsed_ms = Date.now() - wait_started;
+        let seconds_left = (wait_ms - elapsed_ms) / 1000;
+        if (seconds_left < 0) {
+          seconds_left = 0;
         }
-        job.message = '远程解锁失败（' + reason + '），准备重试…';
-        await sleep(1500);
+        const seconds_label = seconds_left.toFixed(2);
+        wait_line.textContent = "> " + LANG("Waiting ", "等待 ") + seconds_label + LANG("s to avoid getting detected (you can lower the time in the userscript config)", " 秒以降低检测风险（可在脚本配置中调低）");
       }
-    }
-  }
 
-  const REMOTE = {
-    id: 'remote',
-    label: '远程解锁',
-    enabled() {
-      return Config.remote.enabled !== false;
-    },
-    match(loc) {
-      return !!remotePlatform(loc);
-    },
-    labelFor(loc) {
-      const platform = remotePlatform(loc);
-      return platform ? platform.label : '远程解锁';
-    },
-    snapshot() {
-      const platform = remotePlatform(location);
-      if (!platform) {
-        if (remoteJob) cancelRemoteJob(remoteJob);
-        return null;
-      }
-      const key = location.href;
-      if (!remoteJob || remoteJob.key !== key) {
-        cancelRemoteJob(remoteJob);
-        startRemoteJob(key, location.href, platform.label);
-      }
-      return buildRemoteSnapshot(remoteJob);
-    },
-  };
+      paint_wait();
+      const tick_timer = setInterval(paint_wait, 80);
 
-  function makeHumanProvider() {
-    const ACTION_RE = /^(?:continue|continue to destination|continue to link|continue to download|continue to content|continue to unlock|next|next step|proceed|unlock|unlock now|unlock content|unlock link|get link|get content|get download|get link now|generate link|claim|claim link|claim now|access content|click here to continue|click to continue|click here|click to unlock|go to link|go to destination|open link|skip ad|skip|verify|verify now|confirm|i'?m not a robot|im not a robot|watch ad|watch video|start download|继续|继续前往|下一步|解锁|获取链接|领取|点击继续|跳过广告|跳过|验证|确认|观看视频)(?:\s*\(\d+\))?$/i;
-    const EXCLUDE_SELECTOR = 'nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"], [aria-hidden="true"], [id*="cookie"], [class*="cookie"], [id*="consent"], [class*="consent"], #universal-auto-unlock-panel';
-    const humanState = { key: '', clicked: new WeakSet(), done: [] };
-
-    function matchKnownHost(loc) {
-      const host = String(loc.hostname || '').toLowerCase();
-      return /(^|\.)(linkvertise\.com|work\.ink|lootlabs\.gg|loot-link\.com|loot-links\.com|lootlinks\.co|lootlink\.com|lootdest\.org|lootdest\.com|loot-labs\.com|cuty\.io|cety\.app|cuttty\.com|lockr\.so|lockr\.net|lockr\.to|link-unlock\.com)$/i.test(host);
-    }
-
-    function labelFor(loc) {
-      const host = String(loc.hostname || '').replace(/^www\./i, '').toLowerCase();
-      if (/linkvertise\.com$/.test(host)) return 'Linkvertise';
-      if (/work\.ink$/.test(host)) return 'Work.ink';
-      if (/loot/.test(host)) return 'LootLabs';
-      return host;
-    }
-
-    function elementText(el) {
-      let raw = '';
-      try {
-        raw = el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '';
-      } catch (e) { /* ignore */ }
-      return String(raw)
-        .replace(/\s+/g, ' ')
-        .replace(/[»›→➜▸]+$/g, '')
-        .replace(/^[«‹←]+/g, '')
-        .trim();
-    }
-
-    function isVisible(el) {
-      let rect;
-      try { rect = el.getBoundingClientRect(); } catch (e) { return false; }
-      if (!rect || rect.width < 4 || rect.height < 4) return false;
-      const win = el.ownerDocument && el.ownerDocument.defaultView;
-      if (win && typeof win.getComputedStyle === 'function') {
-        try {
-          const cs = win.getComputedStyle(el);
-          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' ||
-            Number(cs.opacity) === 0 || cs.pointerEvents === 'none')) return false;
-        } catch (e) { /* ignore */ }
-      }
-      return true;
-    }
-
-    function collectDocs(doc) {
-      const docs = [];
-      const walk = (d, depth) => {
-        if (!d || depth > 2 || docs.indexOf(d) !== -1) return;
-        docs.push(d);
-        let frames;
-        try { frames = d.querySelectorAll('iframe'); } catch (e) { return; }
-        for (let i = 0; i < frames.length && i < 20; i++) {
-          let sub = null;
-          try { sub = frames[i].contentDocument; } catch (e) { /* cross-origin */ }
-          if (sub) walk(sub, depth + 1);
-        }
-      };
-      walk(doc, 0);
-      return docs;
-    }
-
-    function findCandidate(doc) {
-      let best = null;
-      collectDocs(doc).forEach((d) => {
-        let els;
-        try {
-          els = d.querySelectorAll('button, [role="button"], a, input[type="button"], input[type="submit"]');
-        } catch (e) { return; }
-        for (let i = 0; i < els.length; i++) {
-          const el = els[i];
-          if (humanState.clicked.has(el)) continue;
-          if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-          const text = elementText(el);
-          if (!text || text.length > 48 || !ACTION_RE.test(text)) continue;
-          try { if (el.closest(EXCLUDE_SELECTOR)) continue; } catch (e) { /* ignore */ }
-          if (!isVisible(el)) continue;
-          const score = (el.tagName === 'BUTTON' ? 10 : 0) + (el.closest('main, [role="main"]') ? 3 : 0);
-          if (!best || score > best.score) best = { el: el, label: text, score: score };
-        }
+      let finish_wait = null;
+      let wait_timer = null;
+      const wait_promise = new Promise(function (resolve) {
+        finish_wait = function () {
+          clearInterval(tick_timer);
+          clearTimeout(wait_timer);
+          resolve();
+        };
+        wait_timer = setTimeout(finish_wait, wait_ms);
       });
-      return best;
-    }
 
-    return {
-      id: 'human',
-      label: '拟人解锁',
-      labelFor: labelFor,
-      match: matchKnownHost,
-      snapshot(doc) {
-        const key = location.href;
-        if (humanState.key !== key) {
-          humanState.key = key;
-          humanState.clicked = new WeakSet();
-          humanState.done = [];
-        }
-        const found = findCandidate(doc);
-        const steps = humanState.done.map((name) => ({ name: name, state: 'done' }));
-        if (found) {
-          const label = found.label;
-          steps.push({
-            name: label,
-            state: 'pending',
-            action: () => {
-              humanState.clicked.add(found.el);
-              humanState.done.push(label);
-              return clickElement(found.el);
-            },
-          });
-        } else {
-          steps.push({
-            name: humanState.done.length ? '等待下一步…' : '查找页面按钮…',
-            state: 'loading',
-          });
-        }
-        return {
-          steps: steps,
-          canUnlock: false,
-          unlock: null,
-          waitMessage: found ? '' : '手动模式：等待页面出现可操作按钮（遇到验证码或广告倒计时请稍候）。',
-        };
-      },
-    };
-  }
+      const skip_line = document.createElement("div");
+      skip_line.style.cssText = "margin-bottom:4px;";
+      const skip_link = document.createElement("a");
+      skip_link.href = "#";
+      skip_link.textContent = LANG("skip wait", "跳过等待");
+      skip_link.style.cssText = "color:#7eb6ff;";
+      skip_link.addEventListener("click", function (click_event) {
+        click_event.preventDefault();
+        skip_link.textContent = LANG("wait skipped", "已跳过等待");
+        finish_wait();
+      });
+      skip_line.appendChild(skip_link);
+      output.appendChild(skip_line);
+      output.scrollTop = output.scrollHeight;
 
-  const HUMAN = makeHumanProvider();
-  const AUTO_PROVIDERS = [REKONISE, LINKVERTISE, REMOTE];
-  const MANUAL_PROVIDERS = [REKONISE, HUMAN];
+      await wait_promise;
+      appendLog(output, LANG("Ready!", "就绪！"));
+      appendLog(output, LANG("Bypassing your link...", "正在解锁链接…"));
 
-  // ---------- 状态面板 ----------
-
-  function ensurePanel() {
-    if (Config.ui.showPanel === false) return;
-    if (state.panelDismissed) return;
-    if (state.panel && document.body.contains(state.panel)) return;
-
-    const panel = document.createElement('div');
-    panel.id = 'universal-auto-unlock-panel';
-    panel.setAttribute('role', 'complementary');
-    panel.setAttribute('aria-label', '自动解锁状态');
-    panel.style.cssText = [
-      'position:fixed', 'right:12px', 'bottom:12px', 'z-index:2147483647',
-      'width:min(300px, calc(100vw - 24px))', 'box-sizing:border-box',
-      'padding:10px 12px', 'border-radius:12px', 'background:#18181b', 'color:#f4f4f5',
-      'border:1px solid #3f3f46', 'box-shadow:0 8px 24px rgba(0,0,0,.35)',
-      'font:12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif', 'text-align:left',
-    ].join(';');
-
-    const style = document.createElement('style');
-    style.textContent = '#universal-auto-unlock-panel :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}';
-
-    const header = document.createElement('div');
-    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
-
-    const title = document.createElement('strong');
-    title.dataset.title = '';
-    title.textContent = (state.providerLabel || '') + (isManualMode() ? ' 解锁助手' : ' 自动解锁');
-    title.style.cssText = 'font-size:13px;font-weight:600;flex:1 1 auto';
-
-    const badge = document.createElement('span');
-    badge.dataset.badge = '';
-    badge.style.cssText = 'font-size:11px;color:#a1a1aa;flex:0 0 auto';
-
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.setAttribute('aria-label', '关闭状态面板');
-    closeBtn.textContent = '×';
-    closeBtn.style.cssText = 'flex:0 0 auto;cursor:pointer;background:transparent;border:1px solid transparent;color:#a1a1aa;font-size:16px;line-height:1;padding:2px 6px;border-radius:6px';
-    closeBtn.addEventListener('click', () => {
-      state.panelDismissed = true;
-      panel.remove();
-      state.panel = null;
-    });
-
-    header.append(title, badge, closeBtn);
-
-    const status = document.createElement('div');
-    status.dataset.status = '';
-    status.setAttribute('role', 'status');
-    status.setAttribute('aria-live', 'polite');
-    status.style.cssText = 'margin-top:4px;color:#d4d4d8;overflow-wrap:anywhere';
-
-    const stepsEl = document.createElement('ul');
-    stepsEl.dataset.steps = '';
-    stepsEl.style.cssText = 'list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px';
-
-    const linksEl = document.createElement('div');
-    linksEl.dataset.links = '';
-    linksEl.style.cssText = 'margin-top:8px;display:none;gap:4px';
-
-    panel.append(style, header, status, stepsEl, linksEl);
-    document.body.appendChild(panel);
-    state.panel = panel;
-  }
-
-  function displayUrl(url) {
-    const short = url.replace(/^https?:\/\/(www\.)?/i, '');
-    return short.length > 56 ? short.slice(0, 30) + '…' + short.slice(-20) : short;
-  }
-
-  function render() {
-    if (!state.active || state.panelDismissed) return;
-    ensurePanel();
-    const panel = state.panel;
-    if (!panel) return;
-
-    const stepsKey = state.steps.map((s) => s.name + ':' + s.state).join('|');
-    const linksKey = state.links.map((l) => (l.final ? 'F:' : '') + l.url).join('|');
-    const resultKey = state.result ? state.result.kind + ':' + state.result.value : '';
-    const key = [state.providerLabel, state.status, state.doneCount, state.total, stepsKey, linksKey, resultKey].join('§');
-    if (key === state.lastRenderKey) return;
-    state.lastRenderKey = key;
-
-    const title = panel.querySelector('[data-title]');
-    const badge = panel.querySelector('[data-badge]');
-    const status = panel.querySelector('[data-status]');
-    const stepsEl = panel.querySelector('[data-steps]');
-    const linksEl = panel.querySelector('[data-links]');
-
-    title.textContent = (state.providerLabel || '') + (isManualMode() ? ' 解锁助手' : ' 自动解锁');
-    badge.textContent = state.unlockDone ? '已解锁' : state.doneCount + '/' + state.total;
-    badge.style.color = state.unlockDone ? '#4ade80' : '#a1a1aa';
-    status.textContent = state.status;
-
-    stepsEl.textContent = '';
-    state.steps.forEach((s) => {
-      const li = document.createElement('li');
-      const stateWord = s.state === 'done' ? '已完成' : s.state === 'loading' ? '验证中' : '待完成';
-      li.setAttribute('aria-label', s.name + '：' + stateWord);
-      li.style.cssText = 'display:flex;gap:6px;align-items:flex-start;color:' +
-        (s.state === 'done' ? '#a1a1aa' : s.state === 'loading' ? '#fbbf24' : '#e4e4e7');
-
-      const mark = document.createElement('span');
-      mark.setAttribute('aria-hidden', 'true');
-      mark.style.cssText = 'flex:0 0 auto;width:14px;text-align:center;color:' +
-        (s.state === 'done' ? '#4ade80' : s.state === 'loading' ? '#fbbf24' : '#71717a');
-      mark.textContent = s.state === 'done' ? '✓' : s.state === 'loading' ? '…' : '○';
-
-      const label = document.createElement('span');
-      label.style.cssText = 'min-width:0;overflow-wrap:anywhere';
-      label.textContent = s.name;
-
-      li.append(mark, label);
-      stepsEl.appendChild(li);
-    });
-
-    linksEl.textContent = '';
-    const resultText = state.result && state.result.kind === 'text' ? state.result.value : '';
-    if (resultText || state.links.length) {
-      linksEl.style.display = 'grid';
-      if (resultText) {
-        const heading = document.createElement('div');
-        heading.textContent = '解锁结果';
-        heading.style.cssText = 'font-size:11px;color:#a1a1aa';
-        const pre = document.createElement('pre');
-        pre.textContent = resultText;
-        pre.style.cssText = 'max-height:140px;overflow:auto;margin:4px 0 0;padding:8px;border-radius:8px;background:#27272a;color:#e4e4e7;font:11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text';
-        linksEl.append(heading, pre);
+      const encoded_target = encodeURIComponent(toBypassUrl);
+      let bypass_url = "https://trw.lat/api/bypass?url=" + encoded_target + "&mode=stream&origin=Userscript";
+      if (CONFIG.verbose_Api) {
+        bypass_url = bypass_url + "&verbose=true";
       }
-      if (state.links.length) {
-        const heading = document.createElement('div');
-        heading.textContent = '已打开的链接';
-        heading.style.cssText = 'font-size:11px;color:#a1a1aa';
-        linksEl.appendChild(heading);
-        state.links.forEach((link) => {
-          const a = document.createElement('a');
-          a.href = link.url;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-          a.title = link.url;
-          a.textContent = (link.final ? '解锁结果：' : '') + displayUrl(link.url);
-          a.style.cssText = 'color:#93c5fd;text-decoration:underline;overflow-wrap:anywhere;font-size:12px;padding:2px 0';
-          linksEl.appendChild(a);
-        });
-      }
-    } else {
-      linksEl.style.display = 'none';
+      const response = await fetch(bypass_url, {});
+      const finished = await readBypassStream(response, output, toBypassUrl);
+      return finished;
+    } catch (request_error) {
+      appendLog(output, LANG("Error: ", "错误：") + request_error.message);
+      return false;
     }
   }
 
-  // ---------- 通用引擎 ----------
+  async function main() {
+    const stored_ref = GM_getValue(CONFIG.REFParamtr);
+    const is_trace_page = location.href.includes("/cdn-cgi/");
 
-  function activate(provider, now, label) {
-    if (state.panel) state.panel.remove();
-    state.active = true;
-    state.providerId = provider.id;
-    state.providerLabel = label || provider.label;
-    state.startedAt = now;
-    state.status = '准备中…';
-    state.steps = [];
-    state.doneCount = 0;
-    state.total = 0;
-    state.result = null;
-    state.links = [];
-    state.lastClickAt = 0;
-    state.busy = false;
-    state.unlockClicks = 0;
-    state.unlockClickedAt = 0;
-    state.unlockInFlight = false;
-    state.unlockRetryAt = 0;
-    state.unlockDone = false;
-    state.panel = null;
-    state.panelDismissed = false;
-    state.lastRenderKey = '';
-    ensurePanel();
-  }
-
-  function deactivate() {
-    if (state.panel) state.panel.remove();
-    state.active = false;
-    state.providerId = null;
-    state.providerLabel = '';
-    state.status = '';
-    state.steps = [];
-    state.doneCount = 0;
-    state.total = 0;
-    state.result = null;
-    state.links = [];
-    state.busy = false;
-    state.panel = null;
-    state.lastRenderKey = '';
-  }
-
-  function tick() {
-    const now = Date.now();
-    const providers = isManualMode() ? MANUAL_PROVIDERS : AUTO_PROVIDERS;
-    const provider = providers.find((p) => {
-      try { return (!p.enabled || p.enabled()) && p.match(location); } catch (e) { return false; }
-    });
-    const providerLabel = provider ? (provider.labelFor ? provider.labelFor(location) : provider.label) : '';
-    let snap = null;
-    if (provider) {
-      try { snap = provider.snapshot(document); } catch (e) { snap = null; }
-    }
-    if (!snap) {
-      if (state.active) deactivate();
+    if (stored_ref && is_trace_page) {
+      GM_deleteValue(CONFIG.REFParamtr);
+      showResultPage(stored_ref);
       return;
     }
 
-    if (!state.active || state.providerId !== provider.id) activate(provider, now, providerLabel);
-    else state.providerLabel = providerLabel;
-
-    state.steps = snap.steps.map((s) => ({ name: s.name, state: s.state }));
-    state.doneCount = state.steps.filter((s) => s.state === 'done').length;
-    state.total = state.steps.length;
-
-    if (state.unlockDone) {
-      render();
+    const page_title = document.title;
+    const cloudflare_challenge = page_title.includes("Just a moment") || page_title.includes("Just a second");
+    if (cloudflare_challenge) {
       return;
     }
 
-    if (snap.result) {
-      state.unlockInFlight = false;
-      state.unlockDone = true;
-      state.result = snap.result;
-      if (snap.result.kind === 'link' && snap.result.value) {
-        const url = String(snap.result.value);
-        if (!state.links.some((l) => l.url === url && l.final)) {
-          state.links.push({ url, final: true });
-          openTab(url, true);
-        }
-        state.status = Config.ui.autoOpen === false ? '已解锁，结果已显示在面板中。' : '已解锁，结果已在新标签页打开。';
-      } else {
-        state.status = snap.result.kind === 'text' ? '已解锁，结果已显示在面板中。' : '已解锁。';
-      }
-      render();
+    const original_href = location.href;
+    const handled_on_trw = await runTrwPage();
+    if (handled_on_trw) {
       return;
     }
 
-    if (now - state.startedAt < SETTLE_MS || document.readyState !== 'complete') {
-      const settling = state.steps.find((s) => s.state === 'loading');
-      state.status = settling && snap.waitMessage ? snap.waitMessage : '等待页面加载完成…';
-      render();
-      return;
-    }
-
-    if (state.busy) {
-      render();
-      return;
-    }
-
-    if (state.unlockInFlight) {
-      if (now - state.unlockClickedAt > UNLOCK_TIMEOUT_MS) {
-        state.unlockInFlight = false;
-        if (state.unlockClicks < MAX_UNLOCK_ATTEMPTS) {
-          state.unlockRetryAt = now + 2000;
-          state.status = '解锁请求超时，2 秒后重试…';
-        } else {
-          state.status = '解锁失败：没有收到下载链接。请刷新页面重试。';
-        }
-      } else {
-        state.status = '已发送解锁请求，等待结果…';
-      }
-      render();
-      return;
-    }
-
-    const loadingStep = state.steps.find((s) => s.state === 'loading');
-    if (loadingStep) {
-      state.status = snap.waitMessage || ('正在验证：' + loadingStep.name + '…');
-      render();
-      return;
-    }
-
-    const nextStep = snap.steps.find((s) => s.state === 'pending' && typeof s.action === 'function');
-    if (nextStep) {
-      if (now - state.lastClickAt < CLICK_COOLDOWN_MS) {
-        render();
+    if (!is_trace_page) {
+      const user_wants_bypass = confirm(LANG("Universal Auto Unlock - Unlock this link?", "Universal Auto Unlock - 是否解锁此链接？"));
+      if (!user_wants_bypass) {
         return;
       }
-      const result = nextStep.action();
-      if (result && typeof result.then === 'function') {
-        state.busy = true;
-        state.status = '正在操作：' + nextStep.name + '…';
-        render();
-        const finish = () => {
-          state.busy = false;
-          state.lastClickAt = Date.now();
-          render();
-        };
-        result.then(finish, finish);
-        return;
-      }
-      state.lastClickAt = now;
-      if (!state.unlockDone) state.status = '已点击：' + nextStep.name + '，等待页面验证…';
-      render();
-      return;
     }
 
-    const allDone = snap.steps.every((s) => s.state === 'done');
-    if (allDone && snap.canUnlock && typeof snap.unlock === 'function') {
-      if (state.unlockClicks >= MAX_UNLOCK_ATTEMPTS) {
-        state.status = '解锁失败：没有收到下载链接。请刷新页面重试。';
-        render();
-        return;
-      }
-      if (state.unlockRetryAt && now < state.unlockRetryAt) {
-        render();
-        return;
-      }
-      state.unlockClicks += 1;
-      state.unlockClickedAt = now;
-      state.unlockInFlight = true;
-      const unlockResult = snap.unlock();
-      if (unlockResult && typeof unlockResult.then === 'function') {
-        state.busy = true;
-        state.status = state.unlockClicks > 1 ? '正在重试解锁…' : '全部步骤已完成，正在解锁…';
-        render();
-        const finishUnlock = () => {
-          state.busy = false;
-          state.unlockClickedAt = Date.now();
-          state.lastClickAt = Date.now();
-          render();
-        };
-        unlockResult.then(finishUnlock, finishUnlock);
-        return;
-      }
-      if (!state.unlockDone) {
-        state.status = state.unlockClicks > 1 ? '正在重试解锁…' : '全部步骤已完成，正在解锁…';
-      }
-      render();
-      return;
-    }
-
-    if (state.total) {
-      state.status = allDone
-        ? '进度 ' + state.doneCount + '/' + state.total + '，等待解锁按钮可用…'
-        : '进度 ' + state.doneCount + '/' + state.total + '，等待下一步可用…';
-    } else {
-      state.status = snap.waitMessage || '等待解锁步骤加载…';
-    }
-    render();
+    GM_setValue("bypassUrl", original_href);
+    const trace_url = "https://trw.lat/cdn-cgi/trace";
+    window.location.assign(trace_url);
   }
 
-  document.addEventListener(OPEN_EVENT, onOpenEvent, true);
-  installOpenHook();
-  setInterval(tick, TICK_MS);
+  (async function () {
+    try {
+      await main();
+    } catch (main_error) {
+      console.log(main_error);
+    }
+  })();
 })();
