@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Universal Auto Unlock
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
-// @version      2.5.2
+// @version      2.5.3
 // @description  自动完成受支持的解锁页（Work.ink、Linkvertise、LootLabs 等）。
 // @author       Night5449791
 // @license      MIT
@@ -35,14 +35,14 @@
 // @updateURL    https://raw.githubusercontent.com/Night5449791/YetAnotherUselessSlop/main/userjs/universal-auto-unlock.user.js
 // ==/UserScript==
 
-const LANG = (function () {
+const LANG = ((typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window).LANG = (function () {
   const langs = [].concat(
     typeof navigator !== "undefined" ? (navigator.languages || [navigator.language]) : [],
     typeof navigator !== "undefined" ? [navigator.userLanguage, navigator.browserLanguage] : []
   ).filter(Boolean).map(function (l) { return String(l).toLowerCase(); });
   const zh = langs.some(function (l) { return /^zh\b|^cmn\b|^yue\b/.test(l); });
   return function (en, cn) { return zh ? cn : en; };
-})();
+})());
 
 const CONFIG = {
   wait: 0, // normal wait, in seconds, before requesting the bypass
