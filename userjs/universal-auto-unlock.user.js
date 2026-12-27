@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Universal Auto Unlock
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
-// @version      2.5.6
+// @version      2.5.7
 // @description  自动完成受支持的解锁页（Work.ink、Linkvertise、LootLabs 等）。
 // @author       Night5449791
 // @license      MIT
@@ -1936,16 +1936,128 @@ if (CONFIG.localLinkvertise !== false) {
       catch (e) { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
     }
 
-    function showStatus(text) {
-      let box = document.getElementById('uau-lv-status');
-      if (!box) {
-        box = document.createElement('div');
-        box.id = 'uau-lv-status';
-        box.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:2147483647;max-width:300px;padding:8px 12px;border-radius:10px;background:#18181b;color:#f4f4f5;border:1px solid #3f3f46;font:12px/1.5 system-ui,sans-serif;overflow-wrap:anywhere';
-        (document.body || document.documentElement).appendChild(box);
+    const uiState = {
+      active: false,
+      panelDismissed: false,
+      panel: null,
+      lastKey: '',
+      steps: [],
+      status: '',
+      done: 0,
+      total: 0,
+      finished: false,
+      result: null,
+    };
+
+    function ensurePanel() {
+      if (uiState.panelDismissed) return;
+      if (uiState.panel && document.body.contains(uiState.panel)) return;
+      const panel = document.createElement('div');
+      panel.id = 'universal-auto-unlock-panel';
+      panel.setAttribute('role', 'complementary');
+      panel.setAttribute('aria-label', '自动解锁状态');
+      panel.style.cssText = [
+        'position:fixed', 'right:12px', 'bottom:12px', 'z-index:2147483647',
+        'width:min(300px, calc(100vw - 24px))', 'box-sizing:border-box',
+        'padding:10px 12px', 'border-radius:12px', 'background:#18181b', 'color:#f4f4f5',
+        'border:1px solid #3f3f46', 'box-shadow:0 8px 24px rgba(0,0,0,.35)',
+        'font:12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif', 'text-align:left',
+      ].join(';');
+      const style = document.createElement('style');
+      style.textContent = '#universal-auto-unlock-panel :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}';
+      const header = document.createElement('div');
+      header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
+      const title = document.createElement('strong');
+      title.dataset.title = '';
+      title.textContent = LANG('Linkvertise ', 'Linkvertise ') + LANG('Auto Unlock', '自动解锁');
+      title.style.cssText = 'font-size:13px;font-weight:600;flex:1 1 auto';
+      const badge = document.createElement('span');
+      badge.dataset.badge = '';
+      badge.style.cssText = 'font-size:11px;color:#a1a1aa;flex:0 0 auto';
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.setAttribute('aria-label', LANG('Close status panel', '关闭状态面板'));
+      closeBtn.textContent = '×';
+      closeBtn.style.cssText = 'flex:0 0 auto;cursor:pointer;background:transparent;border:1px solid transparent;color:#a1a1aa;font-size:16px;line-height:1;padding:2px 6px;border-radius:6px';
+      closeBtn.addEventListener('click', () => {
+        uiState.panelDismissed = true;
+        panel.remove();
+        uiState.panel = null;
+      });
+      header.append(title, badge, closeBtn);
+      const status = document.createElement('div');
+      status.dataset.status = '';
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      status.style.cssText = 'margin-top:4px;color:#d4d4d8;overflow-wrap:anywhere';
+      const stepsEl = document.createElement('ul');
+      stepsEl.dataset.steps = '';
+      stepsEl.style.cssText = 'list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px';
+      const linksEl = document.createElement('div');
+      linksEl.dataset.links = '';
+      linksEl.style.cssText = 'margin-top:8px;display:none;gap:4px';
+      panel.append(style, header, status, stepsEl, linksEl);
+      (document.body || document.documentElement).appendChild(panel);
+      uiState.panel = panel;
+    }
+
+    function renderPanel() {
+      uiState.active = true;
+      ensurePanel();
+      const panel = uiState.panel;
+      if (!panel) return;
+      const stepsKey = uiState.steps.map((s) => s.name + ':' + s.state).join('|');
+      const key = [uiState.status, uiState.done, uiState.total, stepsKey, uiState.result || ''].join('§');
+      if (key === uiState.lastKey) return;
+      uiState.lastKey = key;
+      const badge = panel.querySelector('[data-badge]');
+      const status = panel.querySelector('[data-status]');
+      const stepsEl = panel.querySelector('[data-steps]');
+      const linksEl = panel.querySelector('[data-links]');
+      badge.textContent = uiState.finished
+        ? LANG('Unlocked', '已解锁') : uiState.done + '/' + uiState.total;
+      badge.style.color = uiState.finished ? '#4ade80' : '#a1a1aa';
+      status.textContent = uiState.status;
+      stepsEl.textContent = '';
+      uiState.steps.forEach((s) => {
+        const li = document.createElement('li');
+        li.setAttribute('aria-label', s.name + '：' + (s.state === 'done'
+          ? LANG('Done', '已完成') : LANG('Verifying', '验证中')));
+        li.style.cssText = 'display:flex;gap:6px;align-items:flex-start;color:' +
+          (s.state === 'done' ? '#a1a1aa' : '#fbbf24');
+        const mark = document.createElement('span');
+        mark.setAttribute('aria-hidden', 'true');
+        mark.style.cssText = 'flex:0 0 auto;width:14px;text-align:center;color:' +
+          (s.state === 'done' ? '#4ade80' : '#fbbf24');
+        mark.textContent = s.state === 'done' ? '✓' : '…';
+        const label = document.createElement('span');
+        label.style.cssText = 'min-width:0;overflow-wrap:anywhere';
+        label.textContent = s.name;
+        li.append(mark, label);
+        stepsEl.appendChild(li);
+      });
+      linksEl.textContent = '';
+      if (uiState.result) {
+        linksEl.style.display = 'grid';
+        const heading = document.createElement('div');
+        heading.textContent = LANG('Unlock result', '解锁结果');
+        heading.style.cssText = 'font-size:11px;color:#a1a1aa';
+        const pre = document.createElement('pre');
+        pre.textContent = uiState.result;
+        pre.style.cssText = 'max-height:140px;overflow:auto;margin:4px 0 0;padding:8px;border-radius:8px;background:#27272a;color:#e4e4e7;font:11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text';
+        linksEl.append(heading, pre);
+      } else {
+        linksEl.style.display = 'none';
       }
-      box.setAttribute('role', 'status');
-      box.textContent = text;
+    }
+
+    function setSteps(steps, status, result) {
+      uiState.steps = steps;
+      uiState.status = status || '';
+      uiState.done = steps.filter((s) => s.state === 'done').length;
+      uiState.total = steps.length;
+      uiState.result = result || null;
+      renderPanel();
     }
 
     const seenEndpoints = new Set();
@@ -1982,20 +2094,30 @@ if (CONFIG.localLinkvertise !== false) {
 
     async function run(parsed) {
       const ident = { userIdAndUrl: { user_id: parsed.userId, url: parsed.slug } };
+      const completed = [];
       let failures = 0;
+      const paint = (status, loadingName, result) => {
+        const steps = completed.map((name) => ({ name, state: 'done' }));
+        if (loadingName) steps.push({ name: loadingName, state: 'loading' });
+        uiState.finished = !!result;
+        setSteps(steps, status, result);
+      };
       while (parse(location) && location.pathname + location.search === (window.__uauLvKey || '')) {
         try {
+          paint(LANG('Connecting to Linkvertise…', '正在连接 Linkvertise…'), LANG('Reading unlock steps…', '正在读取解锁步骤…'));
           const data = await gql('getContent', Q_CONTENT, { identifier: ident }, gqlEndpoint);
           const content = data && data.getContent;
           if (!content) throw new Error('empty response');
           if (content.url || content.paste) {
-            showStatus(LANG('Unlocked, opening destination...', '已解锁，正在打开目标链接…'));
             const result = content.type === 'TEXT' || (!content.url && content.paste)
               ? String(content.paste || '') : String(content.url);
             if (/^https?:\/\//i.test(result)) {
+              completed.push(LANG('Reading unlock result', '读取解锁结果'));
+              paint(LANG('Unlocked, opening destination...', '已解锁，正在打开目标链接…'), '', result);
               location.replace(result);
             } else {
-              showStatus(result);
+              completed.push(LANG('Reading unlock result', '读取解锁结果'));
+              paint('', '', result);
             }
             return;
           }
@@ -2003,21 +2125,25 @@ if (CONFIG.localLinkvertise !== false) {
           const task = tasks.find((t) => t && t.status === 'IN_PROGRESS' && (t.__typename === 'AdTask' || t.__typename === 'WaitTask'));
           if (task) {
             const label = task.__typename === 'AdTask'
-              ? 'ad ' + (task.adIndex || '?') + '/' + (task.adsTotal || '?') : 'wait';
-            showStatus(LANG('Completing ', '正在完成 ') + label + '…');
+              ? LANG('ad ', '广告步骤 ') + (task.adIndex || '?') + '/' + (task.adsTotal || '?')
+              : LANG('Wait verification', '等待验证');
+            paint(LANG('Completing ', '正在完成 ') + label + '…', label);
             const res = await gql('completeTask', Q_COMPLETE, {
               identifier: ident, task_id: task.id, task_args: { action_id: uid() },
             }, gqlEndpoint);
             const done = res && res.completeTask;
             if (!done || done.status !== 'DONE') throw new Error('task not done');
+            completed.push(label);
+            paint(LANG('Completed ', '已完成 ') + label + '，' + LANG('reading final link…', '正在读取最终链接…'), LANG('Reading unlock result…', '正在读取解锁结果…'));
           } else {
+            paint(LANG('Waiting for next step…', '等待下一步…'), LANG('Reading unlock steps…', '正在读取解锁步骤…'));
             await new Promise((r) => setTimeout(r, 600));
           }
           failures = 0;
         } catch (err) {
           failures += 1;
-          showStatus(LANG('GraphQL error: ', 'GraphQL 错误：') + (err && err.message ? err.message : 'unknown') +
-            ' (' + failures + '/5)');
+          paint(LANG('GraphQL error: ', 'GraphQL 错误：') + (err && err.message ? err.message : 'unknown') +
+            ' (' + failures + '/5)', LANG('Retrying…', '正在重试…'));
           if (failures >= 5) return;
           await new Promise((r) => setTimeout(r, 1200 * failures));
         }
