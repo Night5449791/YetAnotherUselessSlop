@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Universal Auto Unlock
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
-// @version      2.5.3
+// @version      2.5.4
 // @description  自动完成受支持的解锁页（Work.ink、Linkvertise、LootLabs 等）。
 // @author       Night5449791
 // @license      MIT
@@ -1505,7 +1505,7 @@ if (CONFIG.LootLabs && location.href.includes("/s?")) {
 if (location.href.includes("red-square") || location.href.includes("kys.linkvertise")) {
   (function () {
     const TARGET = '/api/v1/securityFileID';
-    const API_BASE = 'http://de1.bot-hosting.cloud:25742';
+    const API_BASE = 'https://trw.lat';
     const BYPASS_ENDPOINT = '/api/brick/BypassVM';
 
     const BRIDGE_ID = 'r' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
