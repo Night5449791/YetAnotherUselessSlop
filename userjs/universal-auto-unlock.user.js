@@ -1501,86 +1501,86 @@ if (CONFIG.LootLabs && location.href.includes("/s?")) {
   }
   return
 }
-if (location.href.includes("red-square") || location.href.includes("kys.linkvertise")){
-  (function() {
-      const TARGET = '/api/v1/securityFileID';
-      const API_BASE = 'http://de1.bot-hosting.cloud:25742';
-      const BYPASS_ENDPOINT = '/api/brick/BypassVM';
+if (location.href.includes("red-square") || location.href.includes("kys.linkvertise")) {
+  (function () {
+    const TARGET = '/api/v1/securityFileID';
+    const API_BASE = 'http://de1.bot-hosting.cloud:25742';
+    const BYPASS_ENDPOINT = '/api/brick/BypassVM';
 
-      const BRIDGE_ID = 'r' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-      const BRIDGE_REQ = BRIDGE_ID + 'q';
-      const BRIDGE_RES = BRIDGE_ID + 's';
-      const ERR_FLAG = '\u0000E:';
-      const END_FLAG = '\u0000X';
+    const BRIDGE_ID = 'r' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    const BRIDGE_REQ = BRIDGE_ID + 'q';
+    const BRIDGE_RES = BRIDGE_ID + 's';
+    const ERR_FLAG = '\u0000E:';
+    const END_FLAG = '\u0000X';
 
-      const gmRequest = (typeof GM !== 'undefined' && GM.xmlHttpRequest)
-          ? GM.xmlHttpRequest.bind(GM)
-          : (typeof GM_xmlhttpRequest !== 'undefined' ? GM_xmlhttpRequest : null);
+    const gmRequest = (typeof GM !== 'undefined' && GM.xmlHttpRequest)
+      ? GM.xmlHttpRequest.bind(GM)
+      : (typeof GM_xmlhttpRequest !== 'undefined' ? GM_xmlhttpRequest : null);
 
-      const fireBridge = function (name, detail) {
-          try {
-              const bridgeEvent = document.createEvent('CustomEvent');
-              bridgeEvent.initCustomEvent(name, false, false, detail);
-              document.dispatchEvent(bridgeEvent);
-          } catch (e) {}
+    const fireBridge = function (name, detail) {
+      try {
+        const bridgeEvent = document.createEvent('CustomEvent');
+        bridgeEvent.initCustomEvent(name, false, false, detail);
+        document.dispatchEvent(bridgeEvent);
+      } catch (e) { }
+    };
+
+    const requestStream = function (url) {
+      if (!gmRequest) {
+        fireBridge(BRIDGE_RES, ERR_FLAG + 'GM.xmlHttpRequest unavailable');
+        return;
+      }
+      let consumed = 0;
+      let done = false;
+      const emit = function (text) {
+        if (text.length <= consumed) return;
+        const chunk = text.slice(consumed);
+        consumed = text.length;
+        fireBridge(BRIDGE_RES, chunk);
       };
-
-      const requestStream = function (url) {
-          if (!gmRequest) {
-              fireBridge(BRIDGE_RES, ERR_FLAG + 'GM.xmlHttpRequest unavailable');
-              return;
+      gmRequest({
+        method: 'GET',
+        url: url,
+        headers: { 'Accept': 'text/event-stream' },
+        onprogress: function (res) {
+          emit(res.responseText || '');
+        },
+        onload: function (res) {
+          if (done) return;
+          done = true;
+          if (res.status >= 400 && consumed === 0) {
+            fireBridge(BRIDGE_RES, ERR_FLAG + 'HTTP ' + res.status);
+            return;
           }
-          let consumed = 0;
-          let done = false;
-          const emit = function (text) {
-              if (text.length <= consumed) return;
-              const chunk = text.slice(consumed);
-              consumed = text.length;
-              fireBridge(BRIDGE_RES, chunk);
-          };
-          gmRequest({
-              method: 'GET',
-              url: url,
-              headers: { 'Accept': 'text/event-stream' },
-              onprogress: function (res) {
-                  emit(res.responseText || '');
-              },
-              onload: function (res) {
-                  if (done) return;
-                  done = true;
-                  if (res.status >= 400 && consumed === 0) {
-                      fireBridge(BRIDGE_RES, ERR_FLAG + 'HTTP ' + res.status);
-                      return;
-                  }
-                  emit(res.responseText || '');
-                  fireBridge(BRIDGE_RES, END_FLAG);
-              },
-              onerror: function () {
-                  if (done) return;
-                  done = true;
-                  fireBridge(BRIDGE_RES, ERR_FLAG + 'Request failed');
-              },
-              ontimeout: function () {
-                  if (done) return;
-                  done = true;
-                  fireBridge(BRIDGE_RES, ERR_FLAG + 'Request timeout');
-              },
-              onabort: function () {
-                  if (done) return;
-                  done = true;
-                  fireBridge(BRIDGE_RES, ERR_FLAG + 'Request aborted');
-              }
-          });
-      };
-
-      let bridgeStarted = false;
-      document.addEventListener(BRIDGE_REQ, function (bridgeEvent) {
-          if (bridgeStarted) return;
-          bridgeStarted = true;
-          requestStream(String(bridgeEvent.detail || ''));
+          emit(res.responseText || '');
+          fireBridge(BRIDGE_RES, END_FLAG);
+        },
+        onerror: function () {
+          if (done) return;
+          done = true;
+          fireBridge(BRIDGE_RES, ERR_FLAG + 'Request failed');
+        },
+        ontimeout: function () {
+          if (done) return;
+          done = true;
+          fireBridge(BRIDGE_RES, ERR_FLAG + 'Request timeout');
+        },
+        onabort: function () {
+          if (done) return;
+          done = true;
+          fireBridge(BRIDGE_RES, ERR_FLAG + 'Request aborted');
+        }
       });
+    };
 
-      const injectedCode = `
+    let bridgeStarted = false;
+    document.addEventListener(BRIDGE_REQ, function (bridgeEvent) {
+      if (bridgeStarted) return;
+      bridgeStarted = true;
+      requestStream(String(bridgeEvent.detail || ''));
+    });
+
+    const injectedCode = `
     (function() {
         const API_BASE = '${API_BASE}';
         const ENDPOINT = '${BYPASS_ENDPOINT}';
@@ -1780,64 +1780,64 @@ if (location.href.includes("red-square") || location.href.includes("kys.linkvert
     })();
   `;
 
-      const blob = new Blob([injectedCode], { type: 'application/javascript' });
-      const blobUrl = URL.createObjectURL(blob);
+    const blob = new Blob([injectedCode], { type: 'application/javascript' });
+    const blobUrl = URL.createObjectURL(blob);
 
-      function modifyResponse(text) {
-          try {
-              const data = JSON.parse(text);
-              if (data && typeof data === 'object') {
-                  data.VM_Version = blobUrl;
-                  if (data.data && typeof data.data === 'object') data.data.VM_Version = blobUrl;
-                  if (data.result && typeof data.result === 'object') data.result.VM_Version = blobUrl;
-              }
-              return JSON.stringify(data);
-          } catch {
-              return text;
-          }
+    function modifyResponse(text) {
+      try {
+        const data = JSON.parse(text);
+        if (data && typeof data === 'object') {
+          data.VM_Version = blobUrl;
+          if (data.data && typeof data.data === 'object') data.data.VM_Version = blobUrl;
+          if (data.result && typeof data.result === 'object') data.result.VM_Version = blobUrl;
+        }
+        return JSON.stringify(data);
+      } catch {
+        return text;
       }
+    }
 
-      const origFetch = unsafeWindow.fetch;
-      unsafeWindow.fetch = async function(input, init) {
-          const url = typeof input === 'string' ? input : (input && input.url) || '';
-          const res = await origFetch.apply(this, arguments);
-          if (url.includes(TARGET)) {
-              const clone = res.clone();
-              const text = await clone.text();
-              const modified = modifyResponse(text);
-              return new Response(modified, {
-                  status: res.status,
-                  statusText: res.statusText,
-                  headers: res.headers
-              });
-          }
-          return res;
-      };
+    const origFetch = unsafeWindow.fetch;
+    unsafeWindow.fetch = async function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const res = await origFetch.apply(this, arguments);
+      if (url.includes(TARGET)) {
+        const clone = res.clone();
+        const text = await clone.text();
+        const modified = modifyResponse(text);
+        return new Response(modified, {
+          status: res.status,
+          statusText: res.statusText,
+          headers: res.headers
+        });
+      }
+      return res;
+    };
 
-      const origOpen = unsafeWindow.XMLHttpRequest.prototype.open;
-      const origSend = unsafeWindow.XMLHttpRequest.prototype.send;
-      unsafeWindow.XMLHttpRequest.prototype.open = function(method, url) {
-          this._url = url;
-          return origOpen.apply(this, arguments);
-      };
-      unsafeWindow.XMLHttpRequest.prototype.send = function(body) {
-          const xhr = this;
-          const url = xhr._url || '';
-          if (url.includes(TARGET)) {
-              const origOnReady = xhr.onreadystatechange;
-              xhr.onreadystatechange = function() {
-                  if (xhr.readyState === 4 && xhr.status === 200) {
-                      try {
-                          const modified = modifyResponse(xhr.responseText);
-                          Object.defineProperty(xhr, 'responseText', { value: modified });
-                          Object.defineProperty(xhr, 'response', { value: modified });
-                      } catch(e) {}
-                  }
-                  if (origOnReady) origOnReady.apply(this, arguments);
-              };
+    const origOpen = unsafeWindow.XMLHttpRequest.prototype.open;
+    const origSend = unsafeWindow.XMLHttpRequest.prototype.send;
+    unsafeWindow.XMLHttpRequest.prototype.open = function (method, url) {
+      this._url = url;
+      return origOpen.apply(this, arguments);
+    };
+    unsafeWindow.XMLHttpRequest.prototype.send = function (body) {
+      const xhr = this;
+      const url = xhr._url || '';
+      if (url.includes(TARGET)) {
+        const origOnReady = xhr.onreadystatechange;
+        xhr.onreadystatechange = function () {
+          if (xhr.readyState === 4 && xhr.status === 200) {
+            try {
+              const modified = modifyResponse(xhr.responseText);
+              Object.defineProperty(xhr, 'responseText', { value: modified });
+              Object.defineProperty(xhr, 'response', { value: modified });
+            } catch (e) { }
           }
-          return origSend.apply(this, arguments);
-      };
+          if (origOnReady) origOnReady.apply(this, arguments);
+        };
+      }
+      return origSend.apply(this, arguments);
+    };
   })();
   return;
 }
@@ -2105,13 +2105,6 @@ if (location.href.includes("red-square") || location.href.includes("kys.linkvert
     const handled_on_trw = await runTrwPage();
     if (handled_on_trw) {
       return;
-    }
-
-    if (!is_trace_page) {
-      const user_wants_bypass = confirm(LANG("Universal Auto Unlock - Unlock this link?", "Universal Auto Unlock - 是否解锁此链接？"));
-      if (!user_wants_bypass) {
-        return;
-      }
     }
 
     GM_setValue("bypassUrl", original_href);
