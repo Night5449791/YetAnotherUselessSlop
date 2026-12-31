@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         Universal Auto Unlock
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
-// @version      2.5.7
-// @description  自动完成受支持的解锁页（Work.ink、Linkvertise、LootLabs 等）。
+// @version      2.5.8
+// @description  自动完成受支持的解锁页（Rekonise、Work.ink、Linkvertise、LootLabs 等）。
 // @author       Night5449791
 // @license      MIT
 // @run-at       document-start
+// @match        *://rekonise.com/*
+// @match        *://www.rekonise.com/*
 // @match        *://linkvertise.com/*
 // @match        *://links.lootlabs.gg/*
 // @match        *://cuty.io/*
@@ -24,6 +26,7 @@
 // @exclude      *://*.google.*/*
 // @exclude      *://work.ink/token/*
 // @grant        unsafeWindow
+// @grant        GM_openInTab
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_deleteValue
@@ -84,6 +87,241 @@ if (!CONFIG.RUN_IN_VMS) {
   vmRunner()
 }
 
+
+// Old bottom-right status panel shared by all providers.
+const UAU_PANEL = (function () {
+  const state = {
+    panel: null,
+    panelDismissed: false,
+    lastKey: '',
+    title: '',
+    status: '',
+    badge: '',
+    steps: [],
+    result: '',
+    links: [],
+    finished: false,
+    extraBuilder: null,
+  };
+
+  function displayUrl(url) {
+    const short = String(url || '').replace(/^https?:\/\/(www\.)?/i, '');
+    return short.length > 56 ? short.slice(0, 30) + '…' + short.slice(-20) : short;
+  }
+
+  function ensurePanel() {
+    if (state.panelDismissed) return null;
+    if (state.panel && state.panel.isConnected) return state.panel;
+
+    const panel = document.createElement('div');
+    panel.id = 'universal-auto-unlock-panel';
+    panel.setAttribute('role', 'complementary');
+    panel.setAttribute('aria-label', LANG('Auto unlock status', '自动解锁状态'));
+    panel.style.cssText = [
+      'position:fixed', 'right:12px', 'bottom:12px', 'z-index:2147483647',
+      'width:min(300px, calc(100vw - 24px))', 'box-sizing:border-box',
+      'padding:10px 12px', 'border-radius:12px', 'background:#18181b', 'color:#f4f4f5',
+      'border:1px solid #3f3f46', 'box-shadow:0 8px 24px rgba(0,0,0,.35)',
+      'font:12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif', 'text-align:left',
+    ].join(';');
+
+    const style = document.createElement('style');
+    style.textContent = '#universal-auto-unlock-panel :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}' +
+      '#universal-auto-unlock-panel [data-extra]:empty{display:none}';
+
+    const header = document.createElement('div');
+    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
+
+    const title = document.createElement('strong');
+    title.dataset.title = '';
+    title.style.cssText = 'font-size:13px;font-weight:600;flex:1 1 auto';
+
+    const badge = document.createElement('span');
+    badge.dataset.badge = '';
+    badge.style.cssText = 'font-size:11px;color:#a1a1aa;flex:0 0 auto';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', LANG('Close status panel', '关闭状态面板'));
+    closeBtn.textContent = '×';
+    closeBtn.style.cssText = 'flex:0 0 auto;cursor:pointer;background:transparent;border:1px solid transparent;color:#a1a1aa;font-size:16px;line-height:1;padding:2px 6px;border-radius:6px';
+    closeBtn.addEventListener('click', () => {
+      state.panelDismissed = true;
+      panel.remove();
+      state.panel = null;
+      state.lastKey = '';
+    });
+
+    header.append(title, badge, closeBtn);
+
+    const status = document.createElement('div');
+    status.dataset.status = '';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.style.cssText = 'margin-top:4px;color:#d4d4d8;overflow-wrap:anywhere';
+
+    const stepsEl = document.createElement('ul');
+    stepsEl.dataset.steps = '';
+    stepsEl.style.cssText = 'list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px';
+
+    const extra = document.createElement('div');
+    extra.dataset.extra = '';
+    extra.style.cssText = 'margin-top:8px;display:grid;gap:6px';
+
+    const linksEl = document.createElement('div');
+    linksEl.dataset.links = '';
+    linksEl.style.cssText = 'margin-top:8px;display:none;gap:4px';
+
+    panel.append(style, header, status, stepsEl, extra, linksEl);
+    (document.body || document.documentElement).appendChild(panel);
+    state.panel = panel;
+    state.lastKey = '';
+
+    if (typeof state.extraBuilder === 'function') {
+      try { state.extraBuilder(extra); } catch (e) { console.warn('[UAU] panel extra failed', e); }
+    }
+    return panel;
+  }
+
+  function render() {
+    if (state.panelDismissed) return;
+    const panel = ensurePanel();
+    if (!panel) return;
+
+    const steps = Array.isArray(state.steps) ? state.steps : [];
+    const done = steps.filter((s) => s.state === 'done').length;
+    const total = steps.length;
+    const stepsKey = steps.map((s) => s.name + ':' + s.state).join('|');
+    const linksKey = state.links.map((l) => (l.final ? 'F:' : '') + l.url).join('|');
+    const key = [state.title, state.badge, state.status, done, total, stepsKey, linksKey, state.result, state.finished].join('§');
+    if (key === state.lastKey) return;
+    state.lastKey = key;
+
+    const title = panel.querySelector('[data-title]');
+    const badge = panel.querySelector('[data-badge]');
+    const status = panel.querySelector('[data-status]');
+    const stepsEl = panel.querySelector('[data-steps]');
+    const linksEl = panel.querySelector('[data-links]');
+
+    title.textContent = state.title || LANG('Auto Unlock', '自动解锁');
+    badge.textContent = state.badge !== '' ? state.badge : (state.finished ? LANG('Unlocked', '已解锁') : done + '/' + total);
+    badge.style.color = state.finished ? '#4ade80' : '#a1a1aa';
+    status.textContent = state.status;
+
+    stepsEl.textContent = '';
+    steps.forEach((s) => {
+      const li = document.createElement('li');
+      const stateWord = s.state === 'done' ? LANG('Done', '已完成')
+        : s.state === 'loading' ? LANG('Verifying', '验证中') : LANG('Pending', '待完成');
+      li.setAttribute('aria-label', s.name + ': ' + stateWord);
+      li.style.cssText = 'display:flex;gap:6px;align-items:flex-start;color:' +
+        (s.state === 'done' ? '#a1a1aa' : s.state === 'loading' ? '#fbbf24' : '#e4e4e7');
+      const mark = document.createElement('span');
+      mark.setAttribute('aria-hidden', 'true');
+      mark.style.cssText = 'flex:0 0 auto;width:14px;text-align:center;color:' +
+        (s.state === 'done' ? '#4ade80' : s.state === 'loading' ? '#fbbf24' : '#71717a');
+      mark.textContent = s.state === 'done' ? '✓' : s.state === 'loading' ? '…' : '○';
+      const label = document.createElement('span');
+      label.style.cssText = 'min-width:0;overflow-wrap:anywhere';
+      label.textContent = s.name;
+      li.append(mark, label);
+      stepsEl.appendChild(li);
+    });
+
+    linksEl.textContent = '';
+    const resultText = state.result || '';
+    if (resultText || state.links.length) {
+      linksEl.style.display = 'grid';
+      if (resultText) {
+        const heading = document.createElement('div');
+        heading.textContent = LANG('Unlock result', '解锁结果');
+        heading.style.cssText = 'font-size:11px;color:#a1a1aa';
+        const pre = document.createElement('pre');
+        pre.textContent = resultText;
+        pre.style.cssText = 'max-height:140px;overflow:auto;margin:4px 0 0;padding:8px;border-radius:8px;background:#27272a;color:#e4e4e7;font:11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text';
+        linksEl.append(heading, pre);
+      }
+      if (state.links.length) {
+        const heading = document.createElement('div');
+        heading.textContent = LANG('Opened links', '已打开的链接');
+        heading.style.cssText = 'font-size:11px;color:#a1a1aa';
+        linksEl.appendChild(heading);
+        state.links.forEach((link) => {
+          const a = document.createElement('a');
+          a.href = link.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.title = link.url;
+          a.textContent = (link.final ? LANG('Unlock result: ', '解锁结果：') : '') + displayUrl(link.url);
+          a.style.cssText = 'color:#93c5fd;text-decoration:underline;overflow-wrap:anywhere;font-size:12px;padding:2px 0';
+          linksEl.appendChild(a);
+        });
+      }
+    } else {
+      linksEl.style.display = 'none';
+    }
+  }
+
+  function remove() {
+    if (state.panel) state.panel.remove();
+    state.panel = null;
+    state.lastKey = '';
+  }
+
+  function reset(opts) {
+    opts = opts || {};
+    state.title = opts.title || state.title || LANG('Auto Unlock', '自动解锁');
+    state.status = '';
+    state.badge = '';
+    state.steps = [];
+    state.result = '';
+    state.links = [];
+    state.finished = false;
+    state.panelDismissed = false;
+    state.extraBuilder = null;
+    remove();
+    configure(opts);
+  }
+
+  function configure(opts) {
+    if (!opts) opts = {};
+    if (opts.title !== undefined) state.title = opts.title == null ? '' : String(opts.title);
+    if (opts.status !== undefined) state.status = opts.status == null ? '' : String(opts.status);
+    if (opts.badge !== undefined) state.badge = opts.badge == null ? '' : String(opts.badge);
+    if (opts.steps !== undefined) state.steps = Array.isArray(opts.steps) ? opts.steps : [];
+    if (opts.result !== undefined) state.result = opts.result == null ? '' : String(opts.result);
+    if (opts.links !== undefined) state.links = Array.isArray(opts.links) ? opts.links : [];
+    if (opts.finished !== undefined) state.finished = !!opts.finished;
+    render();
+  }
+
+  function mountExtra(builder) {
+    state.extraBuilder = typeof builder === 'function' ? builder : null;
+    const hadPanel = !!(state.panel && state.panel.isConnected);
+    const panel = ensurePanel();
+    if (!panel || !hadPanel || !state.extraBuilder) return;
+    const extra = panel.querySelector('[data-extra]');
+    if (!extra) return;
+    extra.textContent = '';
+    try { state.extraBuilder(extra); } catch (e) { console.warn('[UAU] panel extra failed', e); }
+  }
+
+  return {
+    configure,
+    reset,
+    remove,
+    mountExtra,
+    render,
+    makeButton(label) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.style.cssText = 'width:100%;padding:8px 12px;border-radius:8px;border:1px solid #52525b;background:#27272a;color:#f4f4f5;font:12px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer';
+      return btn;
+    },
+  };
+})();
+
 // Client-Side Bypasses
 
 if (CONFIG.WorkInk && location.hostname == "work.ink") {
@@ -99,9 +337,7 @@ if (CONFIG.WorkInk && location.hostname == "work.ink") {
       desc: "color:#aaa;margin:0 0 20px;font-size:0.95em;line-height:1.6",
       input: "width:100%;padding:12px;background:#0c0c0c;border:1px solid #2a2a2a;border-radius:6px;color:#fff;font-family:\"Roboto Mono\",monospace;font-size:0.95em;box-sizing:border-box;margin-bottom:15px",
       primaryBtn: "width:100%;padding:12px 24px;background:linear-gradient(180deg,#0077dd 0%,#0055aa 100%);border:none;border-radius:6px;color:#fff;font-family:\"Roboto Mono\",monospace;font-weight:600;font-size:0.9em;letter-spacing:1px;cursor:pointer"
-    },
-    OVERLAY_CSS = ["@import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500;600&display=swap')", "#uau-overlay{position:fixed;top:0;left:0;width:100vw;height:100vh;background:linear-gradient(180deg,#000 0%,#0a0a0a 100%);color:#fff;font-family:\"Roboto Mono\",\"Consolas\",monospace;display:flex;flex-direction:column;align-items:center;z-index:999999;overflow-x:hidden;overflow-y:auto;pointer-events:auto}", "#uau-content{display:flex;flex-direction:column;align-items:center;width:100%;max-width:860px;min-height:100%;padding:20px 20px 96px;margin:0 auto;box-sizing:border-box}", "#uau-header{text-align:center;margin-bottom:14px;flex:0 0 auto}", "#uau-title{font-size:clamp(1.8rem,5vw,2.8rem);margin:0;letter-spacing:clamp(2px,1vw,8px);color:#0066cc;font-weight:600}", "#uau-subtitle{margin:6px 0 0;opacity:.65;letter-spacing:2px;color:#aaa;font-size:.9rem}", "#uau-console{width:min(760px,100%);height:min(420px,54vh);min-height:260px;flex:0 0 auto;background:#0c0c0c;border:1px solid #1a1a1a;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;margin:0 auto 16px}", "#uau-console.minimized{height:42px;min-height:42px}", "#uau-console.minimized #uau-console-body,#uau-console.minimized #uau-console-input-line{display:none}", "#uau-console-header{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;background:#141414;border-bottom:1px solid #252525;min-height:42px;flex:0 0 auto}", ".uau-console-btn{background:transparent;border:1px solid #333;color:#ccc;border-radius:6px;width:28px;height:24px;cursor:pointer;line-height:1}", "#uau-console-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:14px 16px;font-size:13px;line-height:1.65}", ".uau-console-line{margin-bottom:8px;display:flex;gap:10px;align-items:flex-start}", ".uau-console-time{color:#5a5a5a;font-size:11px;min-width:72px;flex:0 0 auto}", ".uau-console-prefix{color:#00cc44;font-weight:600;flex:0 0 auto}", ".uau-console-text{flex:1 1 auto;color:#ddd;white-space:pre-wrap;word-break:break-word}", "#uau-console-input-line{display:flex;align-items:center;padding:10px 16px;background:#111;border-top:1px solid #1a1a1a;color:#00cc44;font-size:12px;flex:0 0 auto}", "#uau-info{text-align:center;max-width:700px;margin:0 auto}", "#uau-description{font-size:.85rem;line-height:1.45;color:#777;margin:0 0 8px}", "#uau-description a{color:#3399ff;text-decoration:none;font-weight:600}", "#uau-status{color:#999;margin:0 0 10px}", "#wk-hcaptcha-container,#wk-turnstile-container{margin:8px auto;max-width:700px;min-height:0;display:flex;justify-content:center;align-items:center}", "#uau-open-offer{position:fixed !important;left:50% !important;transform:translateX(-50%) !important;z-index:2147483647 !important;margin:0 !important}", "#uau-redirect-btn{margin:8px 0 0;padding:14px 36px;font-size:1rem;font-weight:600;background:linear-gradient(180deg,#0077dd 0%,#0055aa 100%);border:none;border-radius:10px;color:#fff;cursor:pointer;display:none}"].join(""),
-    OVERLAY_HTML = LANG("\n<div id=\"uau-content\">\n  <div id=\"uau-header\"><h1 id=\"uau-title\">Universal Auto Unlock</h1><p id=\"uau-subtitle\">Forcefully Eliminating Advertising Redirects</p></div>\n  <div id=\"uau-console\">\n    <div id=\"uau-console-header\"><span>Console Output</span><button class=\"uau-console-btn minimize\" title=\"Minimize/Expand\">─</button></div>\n    <div id=\"uau-console-body\"><div id=\"uau-console-empty\">Processing messages...</div></div>\n    <div id=\"uau-console-input-line\"><span>UAU://</span></div>\n  </div>\n  <div id=\"wk-hcaptcha-container\"></div>\n  <div id=\"wk-turnstile-container\"></div>\n  <div id=\"uau-info\">\n    <div id=\"uau-description\">Server-Side captcha solving by Captcha Challenger! (sometimes)<br><br>Having issues? Report them in our <a href=\"https://trw.lat/ds\" target=\"_blank\">Discord</a></div>\n    <p id=\"uau-status\">Universal Auto Unlock is bypassing Work.ink...</p>\n  </div>\n  <button id=\"uau-redirect-btn\">Continue →</button>\n</div>", "\n<div id=\"uau-content\">\n  <div id=\"uau-header\"><h1 id=\"uau-title\">Universal Auto Unlock</h1><p id=\"uau-subtitle\">强制消除广告跳转</p></div>\n  <div id=\"uau-console\">\n    <div id=\"uau-console-header\"><span>控制台输出</span><button class=\"uau-console-btn minimize\" title=\"最小化/展开\">─</button></div>\n    <div id=\"uau-console-body\"><div id=\"uau-console-empty\">正在处理消息…</div></div>\n    <div id=\"uau-console-input-line\"><span>UAU://</span></div>\n  </div>\n  <div id=\"wk-hcaptcha-container\"></div>\n  <div id=\"wk-turnstile-container\"></div>\n  <div id=\"uau-info\">\n    <div id=\"uau-description\">由 Captcha Challenger 在服务端处理验证码（有时）<br><br>遇到问题？在我们的 <a href=\"https://trw.lat/ds\" target=\"_blank\">Discord</a></div>\n    <p id=\"uau-status\">正在解锁 Work.ink…</p>\n  </div>\n  <button id=\"uau-redirect-btn\">继续 →</button>\n</div>");
+    };
 
   function sleep(ms) {
     return new Promise(resolve => {
@@ -602,45 +838,63 @@ if (CONFIG.WorkInk && location.hostname == "work.ink") {
     })
   }
 
+  let workInkDone = false;
+
+  function workInkTitle() {
+    return 'Work.ink ' + LANG('Auto Unlock', '自动解锁');
+  }
+
   function createOverlay() {
-    const style = document.createElement("style");
-    style.textContent = OVERLAY_CSS;
-    document.body.appendChild(style);
-    const overlay = document.createElement("div");
-    overlay.id = "uau-overlay";
-    overlay.innerHTML = OVERLAY_HTML;
-    document.body.appendChild(overlay);
-    const panel = overlay.querySelector("#uau-console");
-    panel.querySelector(".uau-console-btn.minimize").addEventListener("click", event => {
-      event.target.textContent = panel.classList.toggle("minimized") ? "\u25A1" : "\u2500"
+    workInkDone = false;
+    UAU_PANEL.reset({
+      title: workInkTitle(),
+      status: LANG('Starting sandbox...', '正在启动沙盒…'),
+      steps: [{ name: LANG('Starting sandbox', '初始化沙盒'), state: 'loading' }],
     });
-    overlay.querySelector("#uau-redirect-btn").onclick = () => {
-      if (unsafeWindow.wokeresponse) {
-        unsafeWindow.open(unsafeWindow.wokeresponse, "_blank")
-      }
-    }
+    UAU_PANEL.mountExtra((extra) => {
+      const hcap = document.createElement('div');
+      hcap.id = 'wk-hcaptcha-container';
+      hcap.style.cssText = 'display:flex;justify-content:center;align-items:center;max-width:100%;min-height:0;margin:0 auto';
+      const tcap = document.createElement('div');
+      tcap.id = 'wk-turnstile-container';
+      tcap.style.cssText = 'display:flex;justify-content:center;align-items:center;max-width:100%;min-height:0;margin:0 auto';
+      const redirectBtn = UAU_PANEL.makeButton(LANG('Continue', '继续'));
+      redirectBtn.id = 'uau-redirect-btn';
+      redirectBtn.style.display = 'none';
+      redirectBtn.onclick = () => {
+        if (!unsafeWindow.wokeresponse) return;
+        try {
+          if (typeof GM_openInTab === 'function') GM_openInTab(unsafeWindow.wokeresponse, { active: true, insert: true });
+          else unsafeWindow.open(unsafeWindow.wokeresponse, '_blank');
+        } catch (e) {
+          unsafeWindow.open(unsafeWindow.wokeresponse, '_blank');
+        }
+      };
+      extra.append(hcap, tcap, redirectBtn);
+    });
   }
 
   function addConsoleMessage(message) {
-    const panel = document.getElementById("uau-console"),
-      body = panel.querySelector("#uau-console-body");
-    body.querySelector("#uau-console-empty")?.remove();
-    const line = document.createElement("div");
-    line.className = "uau-console-line";
-    line.innerHTML = "<span class=\"uau-console-time\">[" + new Date().toLocaleTimeString("en-US", {
-      hour12: !0x1
-    }) + "]</span><span class=\"uau-console-prefix\">\u203A</span>";
-    const text = document.createElement("span");
-    text.className = "uau-console-text";
-    text.textContent = message;
-    line.appendChild(text);
-    body.appendChild(line);
-    body.scrollTop = body.scrollHeight;
-    if (panel.classList.contains("minimized")) {
-      panel.classList.remove("minimized");
-      panel.querySelector(".uau-console-btn.minimize").textContent = "\u2500"
+    let current = String(message == null ? '' : message);
+    if (workInkDone) {
+      return {
+        get textContent() { return current; },
+        set textContent(value) { current = String(value == null ? '' : value); },
+      };
     }
-    return text
+    const paint = (text) => {
+      current = text;
+      UAU_PANEL.configure({
+        title: workInkTitle(),
+        status: text,
+        steps: [{ name: text, state: 'loading' }],
+      });
+    };
+    paint(current);
+    return {
+      get textContent() { return current; },
+      set textContent(value) { paint(String(value == null ? '' : value)); },
+    };
   }
 
   function startPremiumCountdown(seconds, prefix, suffix) {
@@ -668,8 +922,16 @@ if (CONFIG.WorkInk && location.hostname == "work.ink") {
   async function runCommand(ws, command) {
     const destination = parseUSCArg(command, "setrep");
     if (destination !== null) {
+      workInkDone = true;
       unsafeWindow.wokeresponse = destination;
-      document.getElementById("uau-redirect-btn").style.setProperty("display", "inline-block");
+      document.getElementById("uau-redirect-btn")?.style.setProperty("display", "inline-block");
+      UAU_PANEL.configure({
+        title: workInkTitle(),
+        status: LANG("Unlocked. Click Continue to open the destination.", "已解锁。点击“继续”打开目标链接。"),
+        steps: [{ name: LANG("Unlocked", "解锁成功"), state: "done" }],
+        finished: true,
+        links: [{ url: destination, final: true }],
+      });
       ws.close();
       return
     }
@@ -1291,6 +1553,14 @@ if (CONFIG.LootLabs && location.href.includes("/s?")) {
           statusEl.style.color = "#00ff88";
           statusEl.classList.add("uau-status-ok")
         }
+        UAU_PANEL.configure({
+          title: lootTitle(),
+          status: LANG("Captcha solved, waiting for unlock result...", "验证码已通过，正在等待解锁结果…"),
+          steps: [
+            { name: LANG("Captcha", "验证码"), state: "done" },
+            { name: LANG("Waiting for unlock result", "等待解锁结果"), state: "loading" },
+          ],
+        });
         if (currentUrid) {
           fetch("https://nerventualken.com/td?ac=captcha&urid=" + currentUrid + "&=&cat=" + currentCat + "&tid=" + currentTid)
         }
@@ -1318,7 +1588,14 @@ if (CONFIG.LootLabs && location.href.includes("/s?")) {
         } catch (err) { }
       }
 
+      function lootTitle() {
+        return 'LootLabs ' + LANG('Auto Unlock', '自动解锁');
+      }
+
       function mountCaptchaIframe() {
+        if (captchaSolved) {
+          return
+        }
         const wrap = document.getElementById("uau-captcha-wrap");
         if (!wrap) {
           return
@@ -1328,6 +1605,7 @@ if (CONFIG.LootLabs && location.href.includes("/s?")) {
         iframe.id = "uau-captcha-iframe";
         iframe.setAttribute("allow", "netinfo; publickey-credentials-get *");
         iframe.referrerPolicy = "no-referrer";
+        iframe.style.cssText = "display:block;width:100%;max-width:280px;height:110px;border:0;background:transparent;pointer-events:auto;overflow:hidden;margin:0 auto";
         const urid = currentUrid || "";
         iframe.src = pendingCaptchaSrc || "https://nerventualken.com/captcha?urid=" + encodeURIComponent(urid);
         wrap.appendChild(iframe);
@@ -1335,6 +1613,13 @@ if (CONFIG.LootLabs && location.href.includes("/s?")) {
         if (statusEl) {
           statusEl.textContent = LANG("complete the captcha to continue...", "请完成验证码以继续…");
           statusEl.style.color = "#ffaa00"
+        }
+        if (!captchaSolved) {
+          UAU_PANEL.configure({
+            title: lootTitle(),
+            status: LANG("Complete the captcha to continue...", "请完成验证码以继续…"),
+            steps: [{ name: LANG("Waiting for captcha", "等待验证码"), state: "loading" }],
+          });
         }
       }
 
@@ -1349,47 +1634,38 @@ if (CONFIG.LootLabs && location.href.includes("/s?")) {
           return
         }
         overlayCreated = !0x0;
-        const style = document.createElement("style");
-        style.textContent = "\n        @import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@500;600&display=swap');\n        #uau-overlay, #uau-overlay * { box-sizing: border-box; }\n        #uau-overlay {\n            position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;\n            background: #000; color: #fff;\n            font-family: \"Roboto Mono\", \"Courier New\", monospace;\n            display: flex; flex-direction: column; align-items: center; justify-content: center;\n            z-index: 2147483647; text-align: center; padding: 40px; overflow: auto;\n            pointer-events: none;\n        }\n        #uau-overlay h1 {\n            font-size: 5em; margin: 0 0 10px 0; letter-spacing: 8px; color: #0066cc;\n        }\n        #uau-overlay h2 {\n            font-size: 1.4em; margin: 0 0 30px 0; opacity: 0.7; letter-spacing: 2px; font-weight: 400;\n        }\n        #uau-desc {\n            font-size: 1.2em; line-height: 1.8; max-width: 800px; color: #ccc; margin: 0 0 20px 0;\n        }\n        #uau-count-row { font-size: 1.3em; color: #fff; margin: 0 0 20px 0; font-weight: 600; }\n        #wkest-count { color: #fff; }\n        #captcha-status { font-size: 1.15em; margin: 10px 0 20px 0; color: #ffaa00; }\n        #captcha-status.uau-status-ok { color: #00ff88; }\n        #uau-captcha-wrap {\n            display: flex; justify-content: center; align-items: center;\n            margin: 10px 0 30px 0; width: 100%; min-height: 70px; pointer-events: auto;\n        }\n        #uau-captcha-iframe {\n            width: 320px; height: 120px; border: 0; background: transparent;\n            pointer-events: auto; overflow: hidden;\n        }\n        #uau-redirect-btn {\n            margin: 30px auto 0; padding: 16px 48px; font-size: 1.4em; font-weight: 600;\n            background: #0066cc; border: none; border-radius: 8px; color: #fff; cursor: pointer;\n            transition: background 0.3s ease; display: none; pointer-events: auto;\n        }\n        #uau-redirect-btn:hover { background: #0052a3; }\n    ";
-        document.head.appendChild(style);
-        const overlay = document.createElement("div");
-        overlay.id = "uau-overlay";
-        const title = document.createElement("h1");
-        title.textContent = "F.E.A.R";
-        overlay.appendChild(title);
-        const subtitle = document.createElement("h2");
-        subtitle.textContent = LANG("Forcefully Eliminating Advertising Redirects", "强制消除广告跳转");
-        overlay.appendChild(subtitle);
-        const desc = document.createElement("p");
-        desc.id = "uau-desc";
-        desc.innerHTML = LANG("Bypassing your loot-links URL client-side to bypass IP-Checks...", "在客户端处理 loot-links 链接以绕过 IP 校验…");
-        overlay.appendChild(desc);
-        const countRow = document.createElement("p");
-        countRow.id = "uau-count-row";
-        countRow.innerHTML = LANG("TRW-Server requests done : <span id=\"wkest-count\">0/", "TRW 服务器请求进度：<span id=\"wkest-count\">0/") + (xyznigga || "?") + "</span>";
-        overlay.appendChild(countRow);
-        const captchaStatus = document.createElement("p");
-        captchaStatus.id = "captcha-status";
-        captchaStatus.textContent = LANG("loading captcha...", "正在加载验证码…");
-        overlay.appendChild(captchaStatus);
-        const captchaWrap = document.createElement("div");
-        captchaWrap.id = "uau-captcha-wrap";
-        overlay.appendChild(captchaWrap);
-        const redirectBtn = document.createElement("button");
-        redirectBtn.textContent = LANG("Continue", "继续");
-        redirectBtn.id = "uau-redirect-btn";
-        redirectBtn.onclick = () => {
-          if (unsafeWindow.wokeresponse) {
-            unsafeWindow.location.replace(unsafeWindow.wokeresponse)
-          }
-        };
-        overlay.appendChild(redirectBtn);
-        document.body.appendChild(overlay);
+        UAU_PANEL.reset({
+          title: lootTitle(),
+          status: LANG("Processing loot-links URL client-side...", "正在客户端处理 loot-links 链接…"),
+          steps: [{ name: LANG("Loading captcha", "加载验证码"), state: "loading" }],
+        });
+        UAU_PANEL.mountExtra((extra) => {
+          const captchaStatus = document.createElement("div");
+          captchaStatus.id = "captcha-status";
+          captchaStatus.textContent = LANG("loading captcha...", "正在加载验证码…");
+          captchaStatus.style.cssText = "font-size:11px;color:#ffaa00;text-align:left";
+          const countRow = document.createElement("div");
+          countRow.style.cssText = "font-size:11px;color:#a1a1aa";
+          countRow.append(document.createTextNode(LANG("Server requests: ", "服务器请求：")));
+          const count = document.createElement("span");
+          count.id = "wkest-count";
+          count.textContent = "0/" + (xyznigga || "?");
+          countRow.appendChild(count);
+          const captchaWrap = document.createElement("div");
+          captchaWrap.id = "uau-captcha-wrap";
+          captchaWrap.style.cssText = "display:flex;justify-content:center;align-items:center;width:100%;min-height:0;pointer-events:auto";
+          const redirectBtn = UAU_PANEL.makeButton(LANG("Continue", "继续"));
+          redirectBtn.id = "uau-redirect-btn";
+          redirectBtn.style.display = "none";
+          redirectBtn.onclick = () => {
+            if (unsafeWindow.wokeresponse) {
+              unsafeWindow.location.replace(unsafeWindow.wokeresponse)
+            }
+          };
+          extra.append(captchaStatus, countRow, captchaWrap, redirectBtn);
+        });
         bindLootlabsIframeSolvedListener();
         mountCaptchaIframe();
-        zIndexInterval = setInterval(() => {
-          overlay.style.zIndex = "2147483647"
-        }, 0x1f4)
       }
 
       function updateWKestCount() {
@@ -1405,6 +1681,16 @@ if (CONFIG.LootLabs && location.href.includes("/s?")) {
         if (btn) {
           btn.style.display = "inline-block"
         }
+        const steps = [];
+        if (captchaSolved) steps.push({ name: LANG("Captcha", "验证码"), state: "done" });
+        steps.push({ name: LANG("Unlocked", "解锁成功"), state: "done" });
+        UAU_PANEL.configure({
+          title: lootTitle(),
+          status: LANG("Unlocked. Click Continue to open the destination.", "已解锁。点击“继续”打开目标链接。"),
+          steps,
+          finished: true,
+          links: [{ url, final: true }],
+        });
       }
       console.log("[UAU]: Started!");
       const originalFetch = unsafeWindow.fetch;
@@ -1936,130 +2222,6 @@ if (CONFIG.localLinkvertise !== false) {
       catch (e) { return Math.random().toString(36).slice(2) + Date.now().toString(36); }
     }
 
-    const uiState = {
-      active: false,
-      panelDismissed: false,
-      panel: null,
-      lastKey: '',
-      steps: [],
-      status: '',
-      done: 0,
-      total: 0,
-      finished: false,
-      result: null,
-    };
-
-    function ensurePanel() {
-      if (uiState.panelDismissed) return;
-      if (uiState.panel && document.body.contains(uiState.panel)) return;
-      const panel = document.createElement('div');
-      panel.id = 'universal-auto-unlock-panel';
-      panel.setAttribute('role', 'complementary');
-      panel.setAttribute('aria-label', '自动解锁状态');
-      panel.style.cssText = [
-        'position:fixed', 'right:12px', 'bottom:12px', 'z-index:2147483647',
-        'width:min(300px, calc(100vw - 24px))', 'box-sizing:border-box',
-        'padding:10px 12px', 'border-radius:12px', 'background:#18181b', 'color:#f4f4f5',
-        'border:1px solid #3f3f46', 'box-shadow:0 8px 24px rgba(0,0,0,.35)',
-        'font:12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif', 'text-align:left',
-      ].join(';');
-      const style = document.createElement('style');
-      style.textContent = '#universal-auto-unlock-panel :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}';
-      const header = document.createElement('div');
-      header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
-      const title = document.createElement('strong');
-      title.dataset.title = '';
-      title.textContent = LANG('Linkvertise ', 'Linkvertise ') + LANG('Auto Unlock', '自动解锁');
-      title.style.cssText = 'font-size:13px;font-weight:600;flex:1 1 auto';
-      const badge = document.createElement('span');
-      badge.dataset.badge = '';
-      badge.style.cssText = 'font-size:11px;color:#a1a1aa;flex:0 0 auto';
-      const closeBtn = document.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.setAttribute('aria-label', LANG('Close status panel', '关闭状态面板'));
-      closeBtn.textContent = '×';
-      closeBtn.style.cssText = 'flex:0 0 auto;cursor:pointer;background:transparent;border:1px solid transparent;color:#a1a1aa;font-size:16px;line-height:1;padding:2px 6px;border-radius:6px';
-      closeBtn.addEventListener('click', () => {
-        uiState.panelDismissed = true;
-        panel.remove();
-        uiState.panel = null;
-      });
-      header.append(title, badge, closeBtn);
-      const status = document.createElement('div');
-      status.dataset.status = '';
-      status.setAttribute('role', 'status');
-      status.setAttribute('aria-live', 'polite');
-      status.style.cssText = 'margin-top:4px;color:#d4d4d8;overflow-wrap:anywhere';
-      const stepsEl = document.createElement('ul');
-      stepsEl.dataset.steps = '';
-      stepsEl.style.cssText = 'list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px';
-      const linksEl = document.createElement('div');
-      linksEl.dataset.links = '';
-      linksEl.style.cssText = 'margin-top:8px;display:none;gap:4px';
-      panel.append(style, header, status, stepsEl, linksEl);
-      (document.body || document.documentElement).appendChild(panel);
-      uiState.panel = panel;
-    }
-
-    function renderPanel() {
-      uiState.active = true;
-      ensurePanel();
-      const panel = uiState.panel;
-      if (!panel) return;
-      const stepsKey = uiState.steps.map((s) => s.name + ':' + s.state).join('|');
-      const key = [uiState.status, uiState.done, uiState.total, stepsKey, uiState.result || ''].join('§');
-      if (key === uiState.lastKey) return;
-      uiState.lastKey = key;
-      const badge = panel.querySelector('[data-badge]');
-      const status = panel.querySelector('[data-status]');
-      const stepsEl = panel.querySelector('[data-steps]');
-      const linksEl = panel.querySelector('[data-links]');
-      badge.textContent = uiState.finished
-        ? LANG('Unlocked', '已解锁') : uiState.done + '/' + uiState.total;
-      badge.style.color = uiState.finished ? '#4ade80' : '#a1a1aa';
-      status.textContent = uiState.status;
-      stepsEl.textContent = '';
-      uiState.steps.forEach((s) => {
-        const li = document.createElement('li');
-        li.setAttribute('aria-label', s.name + '：' + (s.state === 'done'
-          ? LANG('Done', '已完成') : LANG('Verifying', '验证中')));
-        li.style.cssText = 'display:flex;gap:6px;align-items:flex-start;color:' +
-          (s.state === 'done' ? '#a1a1aa' : '#fbbf24');
-        const mark = document.createElement('span');
-        mark.setAttribute('aria-hidden', 'true');
-        mark.style.cssText = 'flex:0 0 auto;width:14px;text-align:center;color:' +
-          (s.state === 'done' ? '#4ade80' : '#fbbf24');
-        mark.textContent = s.state === 'done' ? '✓' : '…';
-        const label = document.createElement('span');
-        label.style.cssText = 'min-width:0;overflow-wrap:anywhere';
-        label.textContent = s.name;
-        li.append(mark, label);
-        stepsEl.appendChild(li);
-      });
-      linksEl.textContent = '';
-      if (uiState.result) {
-        linksEl.style.display = 'grid';
-        const heading = document.createElement('div');
-        heading.textContent = LANG('Unlock result', '解锁结果');
-        heading.style.cssText = 'font-size:11px;color:#a1a1aa';
-        const pre = document.createElement('pre');
-        pre.textContent = uiState.result;
-        pre.style.cssText = 'max-height:140px;overflow:auto;margin:4px 0 0;padding:8px;border-radius:8px;background:#27272a;color:#e4e4e7;font:11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text';
-        linksEl.append(heading, pre);
-      } else {
-        linksEl.style.display = 'none';
-      }
-    }
-
-    function setSteps(steps, status, result) {
-      uiState.steps = steps;
-      uiState.status = status || '';
-      uiState.done = steps.filter((s) => s.state === 'done').length;
-      uiState.total = steps.length;
-      uiState.result = result || null;
-      renderPanel();
-    }
-
     const seenEndpoints = new Set();
     let gqlEndpoint = GQL_URL;
     const noteEndpoint = (url) => {
@@ -2099,8 +2261,13 @@ if (CONFIG.localLinkvertise !== false) {
       const paint = (status, loadingName, result) => {
         const steps = completed.map((name) => ({ name, state: 'done' }));
         if (loadingName) steps.push({ name: loadingName, state: 'loading' });
-        uiState.finished = !!result;
-        setSteps(steps, status, result);
+        UAU_PANEL.configure({
+          title: 'Linkvertise ' + LANG('Auto Unlock', '自动解锁'),
+          status: status || '',
+          steps,
+          finished: !!result,
+          result: result || '',
+        });
       };
       while (parse(location) && location.pathname + location.search === (window.__uauLvKey || '')) {
         try {
@@ -2157,278 +2324,727 @@ if (CONFIG.localLinkvertise !== false) {
           if (entry.name && /graphql/i.test(entry.name)) noteEndpoint(entry.name);
         }
       } catch (e) { /* ignore */ }
+      UAU_PANEL.reset({
+        title: 'Linkvertise ' + LANG('Auto Unlock', '自动解锁'),
+        status: LANG('Connecting to Linkvertise…', '正在连接 Linkvertise…'),
+        steps: [{ name: LANG('Reading unlock steps…', '正在读取解锁步骤…'), state: 'loading' }],
+      });
       window.__uauLvKey = location.pathname + location.search;
       run(parsed);
     }
   })();
 }
 
+// Rekonise page-action bypass (restored from the old UI version).
+if (/^(www\.)?rekonise\.com$/i.test(location.hostname)) {
+  (function () {
+    'use strict';
+
+    const TICK_MS = 400;
+    const SETTLE_MS = 700;
+    const CLICK_COOLDOWN_MS = 600;
+    const UNLOCK_TIMEOUT_MS = 8000;
+    const MAX_UNLOCK_ATTEMPTS = 2;
+    const HUMAN_MIN_DELAY_MS = 700;
+    const HUMAN_MAX_DELAY_MS = 1800;
+    const HUMAN_HOVER_MS = 250;
+    const OPEN_EVENT = 'universal-auto-unlock:open';
+
+    const state = {
+      active: false,
+      startedAt: 0,
+      status: '',
+      steps: [],
+      result: null,
+      links: [],
+      lastClickAt: 0,
+      busy: false,
+      unlockClicks: 0,
+      unlockClickedAt: 0,
+      unlockInFlight: false,
+      unlockRetryAt: 0,
+      unlockDone: false,
+      lastRenderKey: '',
+    };
+
+    function title() {
+      return 'Rekonise ' + LANG('Auto Unlock', '自动解锁');
+    }
+
+    function clickElement(el) {
+      if (el) {
+        try { el.click(); } catch (e) { /* ignore */ }
+      }
+    }
+
+    function sleep(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    function randomBetween(min, max) {
+      return min + Math.random() * (max - min);
+    }
+
+    const humanCursor = { x: 0, y: 0, ready: false };
+
+    // Move the mouse, hover, press/release, then click like a real user.
+    async function humanClick(el) {
+      const doc = el.ownerDocument || document;
+      const win = doc.defaultView || window;
+      try { el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }); }
+      catch (e) { try { el.scrollIntoView(); } catch (e2) { /* ignore */ } }
+
+      await sleep(randomBetween(HUMAN_MIN_DELAY_MS, HUMAN_MAX_DELAY_MS));
+
+      const rect = el.getBoundingClientRect();
+      const x = rect.left + rect.width * (0.35 + Math.random() * 0.3);
+      const y = rect.top + rect.height * (0.35 + Math.random() * 0.3);
+      if (!humanCursor.ready) {
+        humanCursor.x = (win.innerWidth || 1024) * (0.2 + Math.random() * 0.6);
+        humanCursor.y = (win.innerHeight || 768) * (0.2 + Math.random() * 0.6);
+        humanCursor.ready = true;
+      }
+
+      const MouseEvt = win.MouseEvent || MouseEvent;
+      const steps = 6;
+      for (let i = 1; i <= steps; i++) {
+        const px = humanCursor.x + (x - humanCursor.x) * (i / steps) + (Math.random() - 0.5) * 4;
+        const py = humanCursor.y + (y - humanCursor.y) * (i / steps) + (Math.random() - 0.5) * 4;
+        try { doc.dispatchEvent(new MouseEvt('mousemove', { bubbles: true, clientX: px, clientY: py })); } catch (e) { /* ignore */ }
+        await sleep(randomBetween(18, 55));
+      }
+      humanCursor.x = x;
+      humanCursor.y = y;
+
+      const eventOpts = { bubbles: true, cancelable: true, view: win, clientX: x, clientY: y, button: 0 };
+      try { el.dispatchEvent(new MouseEvt('mouseover', eventOpts)); } catch (e) { /* ignore */ }
+      try { el.dispatchEvent(new MouseEvt('mouseenter', eventOpts)); } catch (e) { /* ignore */ }
+      try { if (typeof el.focus === 'function') el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+
+      await sleep(randomBetween(HUMAN_HOVER_MS, HUMAN_HOVER_MS + 350));
+
+      try { el.dispatchEvent(new MouseEvt('mousedown', eventOpts)); } catch (e) { /* ignore */ }
+      await sleep(randomBetween(45, 130));
+      try { el.dispatchEvent(new MouseEvt('mouseup', eventOpts)); } catch (e) { /* ignore */ }
+      try { el.click(); } catch (e) { /* ignore */ }
+      await sleep(randomBetween(250, 700));
+    }
+
+    function clickElement(el) {
+      if (!el) return;
+      return humanClick(el);
+    }
+
+    function openTab(url, active) {
+      try {
+        if (typeof GM_openInTab === 'function') {
+          GM_openInTab(url, { active: !!active, insert: true });
+          return;
+        }
+      } catch (e) { /* fall through */ }
+      try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        (document.body || document.documentElement).appendChild(a);
+        a.click();
+        a.remove();
+      } catch (e) { /* ignore */ }
+    }
+
+    // Run in page context so synthetic clicks that call window.open are routed to GM_openInTab.
+    function pageHook() {
+      if (window.__universalUnlockHooked) return;
+      var nativeOpen = window.open;
+      window.__universalUnlockHooked = true;
+      window.open = function (url, target, features) {
+        var href = '';
+        try { href = url == null ? '' : String(url); } catch (e) {}
+        if (/^https?:\/\//i.test(href) || href.charAt(0) === '/') {
+          try {
+            document.dispatchEvent(new CustomEvent('universal-auto-unlock:open', { detail: href }));
+            return {
+              closed: false,
+              focus: function () {},
+              blur: function () {},
+              close: function () {},
+              location: { href: href },
+            };
+          } catch (e) { /* fall through */ }
+        }
+        return nativeOpen ? nativeOpen.call(window, url, target, features) : null;
+      };
+    }
+
+    const pageWin = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
+
+    function installOpenHook() {
+      try {
+        const s = document.createElement('script');
+        s.textContent = '(' + pageHook.toString() + ')();';
+        (document.head || document.documentElement).appendChild(s);
+        s.remove();
+      } catch (e) { /* ignore */ }
+
+      let hooked = false;
+      try { hooked = pageWin.__universalUnlockHooked === true; } catch (e) { /* ignore */ }
+      if (hooked) return;
+
+      try {
+        const nativeOpen = pageWin.open ? pageWin.open.bind(pageWin) : null;
+        pageWin.open = function (url, target, features) {
+          const raw = url == null ? '' : String(url);
+          if (/^https?:\/\//i.test(raw)) {
+            handleOpenRequest(raw);
+            return { closed: false, focus() {}, blur() {}, close() {} };
+          }
+          return nativeOpen ? nativeOpen(url, target, features) : null;
+        };
+      } catch (e) { /* ignore */ }
+    }
+
+    function handleOpenRequest(raw) {
+      let href;
+      try { href = new URL(raw, location.href).href; } catch (e) { return; }
+      if (!/^https?:\/\//i.test(href)) return;
+
+      const final = state.unlockInFlight;
+      state.links.push({ url: href, final });
+      if (final) {
+        state.unlockInFlight = false;
+        state.unlockDone = true;
+        state.status = LANG('Unlocked, the link was opened in a new tab.', '已解锁，链接已在新标签页打开。');
+      }
+      openTab(href, final);
+      render();
+    }
+
+    function onOpenEvent(event) {
+      let raw = '';
+      try { raw = String(event && event.detail != null ? event.detail : ''); } catch (e) { return; }
+      handleOpenRequest(raw);
+    }
+
+    function stepLabel(btn) {
+      if (!btn) return '';
+      const raw = (btn.getAttribute('aria-label') || btn.textContent || '').trim();
+      return raw
+        .replace(/\.\s*(Completed|Done|Checking)\s*$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function isOverlayDialogOpen(doc) {
+      return !!doc.querySelector('.cdk-overlay-container mat-dialog-container, .cdk-overlay-container .mat-mdc-dialog-container');
+    }
+
+    function snapshot(doc) {
+      // Only real unlock detail pages; demo widgets on the homepage do not count.
+      const root = doc.querySelector(
+        'app-social-unlock-detail-page app-social-unlock, app-social-unlock-custom-slug-detail-page app-social-unlock'
+      );
+      if (!root) return null;
+
+      const steps = [];
+      let waitMessage = '';
+
+      const stepEls = root.querySelectorAll(
+        'app-action-button, app-sponsored-ad-button, .email-button-wrapper, app-watch-video'
+      );
+
+      stepEls.forEach((el) => {
+        const tag = el.tagName.toLowerCase();
+
+        if (tag === 'app-action-button') {
+          const btn = el.querySelector('button');
+          const done = el.classList.contains('completed') ||
+            !!el.querySelector('.action-button-wrapper.completed') ||
+            /\.\s*Completed$/i.test((btn && btn.getAttribute('aria-label')) || '');
+          const loading = !done && (!!btn && (btn.getAttribute('aria-busy') === 'true' || /Checking…/.test(el.textContent || '')));
+          const clickable = !done && !loading && !el.classList.contains('step-upcoming') && !!btn && !btn.disabled;
+          steps.push({
+            name: stepLabel(btn) || LANG('Step', '步骤'),
+            state: done ? 'done' : loading ? 'loading' : 'pending',
+            action: clickable ? () => clickElement(btn) : null,
+          });
+          return;
+        }
+
+        if (tag === 'app-sponsored-ad-button') {
+          const btn = el.querySelector('button');
+          const label = (btn && btn.getAttribute('aria-label')) || '';
+          const done = !!el.querySelector('.sponsored-step.completed') || /\.\s*Done$/i.test(label);
+          const loading = !done && (!!btn && (btn.getAttribute('aria-busy') === 'true' || /\.\s*Checking$/i.test(label)));
+          const clickable = !done && !loading && !el.classList.contains('step-upcoming') && !!btn && !btn.disabled;
+          steps.push({
+            name: stepLabel(btn) || LANG('Sponsored', '赞助步骤'),
+            state: done ? 'done' : loading ? 'loading' : 'pending',
+            action: clickable ? () => clickElement(btn) : null,
+          });
+          return;
+        }
+
+        if (tag === 'app-watch-video') {
+          const done = !!el.querySelector('.wv-check');
+          const openBtn = el.querySelector('button.wv-open');
+          if (!done && !openBtn) {
+            waitMessage = LANG('Waiting for video to finish; if it does not autoplay, click play manually.', '等待视频观看完成；若视频没有自动播放，请手动点击播放。');
+          }
+          steps.push({
+            name: LANG('Watch video', '观看视频'),
+            state: done ? 'done' : openBtn ? 'pending' : 'loading',
+            action: !done && openBtn ? () => clickElement(openBtn) : null,
+          });
+          return;
+        }
+
+        // .email-button-wrapper: email step needs manual input in the popup; open it and wait.
+        const btn = el.querySelector('button');
+        const done = !!el.querySelector('.email-check-icon');
+        const loading = !done && !!el.querySelector('app-spinner');
+        const clickable = !done && !loading && !el.classList.contains('step-upcoming') && !!btn && !btn.disabled;
+        if (loading && isOverlayDialogOpen(doc)) {
+          waitMessage = LANG('Fill in your email in the popup and submit; the script will continue automatically.', '请在弹出的窗口中填写邮箱并提交，脚本会自动继续。');
+        }
+        steps.push({
+          name: stepLabel(btn) || LANG('Join email list', '加入邮件列表'),
+          state: done ? 'done' : loading ? 'loading' : 'pending',
+          action: clickable ? () => clickElement(btn) : null,
+        });
+      });
+
+      let result = null;
+      const snippetEl = doc.querySelector('app-snippet-unlock-modal code');
+      if (snippetEl) result = { kind: 'text', value: snippetEl.textContent || '' };
+
+      const cta = root.querySelector('button.cta-button');
+      const allDone = steps.every((s) => s.state === 'done');
+
+      return {
+        steps,
+        waitMessage,
+        result,
+        canUnlock: allDone && !!cta && !cta.disabled,
+        unlock: () => clickElement(cta),
+      };
+    }
+
+    function render() {
+      if (!state.active) return;
+      const steps = state.steps.map((s) => ({ name: s.name, state: s.state }));
+      const links = state.links.map((l) => ({ url: l.url, final: l.final }));
+      const resultText = state.result && state.result.kind === 'text' ? state.result.value : '';
+      const key = [
+        state.status,
+        steps.map((s) => s.name + ':' + s.state).join('|'),
+        links.map((l) => (l.final ? 'F:' : '') + l.url).join('|'),
+        resultText,
+        state.unlockDone,
+      ].join('§');
+      if (key === state.lastRenderKey) return;
+      state.lastRenderKey = key;
+      UAU_PANEL.configure({
+        title: title(),
+        status: state.status,
+        steps,
+        links,
+        result: resultText,
+        finished: state.unlockDone,
+      });
+    }
+
+    function activate(now) {
+      state.active = true;
+      state.startedAt = now;
+      state.status = LANG('Preparing…', '准备中…');
+      state.steps = [];
+      state.result = null;
+      state.links = [];
+      state.lastClickAt = 0;
+      state.busy = false;
+      state.unlockClicks = 0;
+      state.unlockClickedAt = 0;
+      state.unlockInFlight = false;
+      state.unlockRetryAt = 0;
+      state.unlockDone = false;
+      state.lastRenderKey = '';
+      UAU_PANEL.reset({ title: title(), status: state.status, steps: [] });
+    }
+
+    function deactivate() {
+      state.active = false;
+      UAU_PANEL.remove();
+    }
+
+    function tick() {
+      const now = Date.now();
+      const snap = snapshot(document);
+      if (!snap) {
+        if (state.active) deactivate();
+        return;
+      }
+      if (!state.active) activate(now);
+
+      state.steps = snap.steps.map((s) => ({ name: s.name, state: s.state }));
+
+      if (state.unlockDone) {
+        render();
+        return;
+      }
+
+      if (snap.result) {
+        state.unlockInFlight = false;
+        state.unlockDone = true;
+        state.result = snap.result;
+        if (snap.result.kind === 'link' && snap.result.value) {
+          const url = String(snap.result.value);
+          if (!state.links.some((l) => l.url === url && l.final)) {
+            state.links.push({ url, final: true });
+            openTab(url, true);
+          }
+          state.status = LANG('Unlocked, the link was opened in a new tab.', '已解锁，链接已在新标签页打开。');
+        } else {
+          state.status = snap.result.kind === 'text'
+            ? LANG('Unlocked, the result is shown in the panel.', '已解锁，结果已显示在面板中。')
+            : LANG('Unlocked.', '已解锁。');
+        }
+        render();
+        return;
+      }
+
+      if (now - state.startedAt < SETTLE_MS || document.readyState !== 'complete') {
+        const settling = state.steps.find((s) => s.state === 'loading');
+        state.status = settling && snap.waitMessage
+          ? snap.waitMessage : LANG('Waiting for the page to finish loading…', '等待页面加载完成…');
+        render();
+        return;
+      }
+
+      if (state.busy) {
+        render();
+        return;
+      }
+
+      if (state.unlockInFlight) {
+        if (now - state.unlockClickedAt > UNLOCK_TIMEOUT_MS) {
+          state.unlockInFlight = false;
+          if (state.unlockClicks < MAX_UNLOCK_ATTEMPTS) {
+            state.unlockRetryAt = now + 2000;
+            state.status = LANG('Unlock request timed out, retrying in 2s…', '解锁请求超时，2 秒后重试…');
+          } else {
+            state.status = LANG('Unlock failed: no destination link received. Refresh and try again.', '解锁失败：没有收到下载链接。请刷新页面重试。');
+          }
+        } else {
+          state.status = LANG('Unlock request sent, waiting for result…', '已发送解锁请求，等待结果…');
+        }
+        render();
+        return;
+      }
+
+      const loadingStep = state.steps.find((s) => s.state === 'loading');
+      if (loadingStep) {
+        state.status = snap.waitMessage || (LANG('Verifying: ', '正在验证：') + loadingStep.name + '…');
+        render();
+        return;
+      }
+
+      const nextStep = snap.steps.find((s) => s.state === 'pending' && typeof s.action === 'function');
+      if (nextStep) {
+        if (now - state.lastClickAt < CLICK_COOLDOWN_MS) {
+          render();
+          return;
+        }
+        const result = nextStep.action();
+        if (result && typeof result.then === 'function') {
+          state.busy = true;
+          state.status = LANG('Clicking: ', '正在点击：') + nextStep.name + '…';
+          render();
+          const finish = () => {
+            state.busy = false;
+            state.lastClickAt = Date.now();
+            render();
+          };
+          result.then(finish, finish);
+          return;
+        }
+        state.lastClickAt = now;
+        if (!state.unlockDone) {
+          state.status = LANG('Clicked: ', '已点击：') + nextStep.name + LANG(', waiting for verification…', '，等待页面验证…');
+        }
+        render();
+        return;
+      }
+
+      const allDone = snap.steps.every((s) => s.state === 'done');
+      if (allDone && snap.canUnlock && typeof snap.unlock === 'function') {
+        if (state.unlockClicks >= MAX_UNLOCK_ATTEMPTS) {
+          state.status = LANG('Unlock failed: no destination link received. Refresh and try again.', '解锁失败：没有收到下载链接。请刷新页面重试。');
+          render();
+          return;
+        }
+        if (state.unlockRetryAt && now < state.unlockRetryAt) {
+          render();
+          return;
+        }
+        state.unlockClicks += 1;
+        state.unlockClickedAt = now;
+        state.unlockInFlight = true;
+        const unlockResult = snap.unlock();
+        if (unlockResult && typeof unlockResult.then === 'function') {
+          state.busy = true;
+          state.status = state.unlockClicks > 1
+            ? LANG('Retrying unlock…', '正在重试解锁…')
+            : LANG('All steps completed, unlocking…', '全部步骤已完成，正在解锁…');
+          render();
+          const finishUnlock = () => {
+            state.busy = false;
+            state.unlockClickedAt = Date.now();
+            state.lastClickAt = Date.now();
+            render();
+          };
+          unlockResult.then(finishUnlock, finishUnlock);
+          return;
+        }
+        state.status = state.unlockClicks > 1
+          ? LANG('Retrying unlock…', '正在重试解锁…')
+          : LANG('All steps completed, unlocking…', '全部步骤已完成，正在解锁…');
+        render();
+        return;
+      }
+
+      if (state.steps.length) {
+        const doneCount = state.steps.filter((s) => s.state === 'done').length;
+        state.status = allDone
+          ? LANG('Progress ', '进度 ') + doneCount + '/' + state.steps.length + LANG(', waiting for the unlock button…', '，等待解锁按钮可用…')
+          : LANG('Progress ', '进度 ') + doneCount + '/' + state.steps.length + LANG(', waiting for the next step…', '，等待下一步可用…');
+      } else {
+        state.status = snap.waitMessage || LANG('Waiting for unlock steps to load…', '等待解锁步骤加载…');
+      }
+      render();
+    }
+
+    document.addEventListener(OPEN_EVENT, onOpenEvent, true);
+    installOpenHook();
+    setInterval(tick, TICK_MS);
+  })();
+  return;
+}
+
 (function () {
   'use strict';
 
   function sleep(ms) {
-    const wait_promise = new Promise(function (resolve) {
+    return new Promise(function (resolve) {
       setTimeout(resolve, ms);
     });
-    return wait_promise;
   }
 
-  function randomPath() {
-    const path = "/" + crypto.randomUUID();
-    return path;
+  function remotePlatform(loc) {
+    const host = String(loc.hostname || '').toLowerCase();
+    const path = String(loc.pathname || '');
+    if (/^(www\.)?linkvertise\.com$/i.test(host)) {
+      if (CONFIG.localLinkvertise !== false) return null;
+      if (!/^\/(?:access\/)?\d+\/[^/]+\/?$/.test(path)) return null;
+      return { key: 'linkvertise', label: 'Linkvertise' };
+    }
+    if (host === 'work.ink' || host === 'www.work.ink') {
+      if (/^\/token(\/|$)/i.test(path)) return null;
+      return { key: 'workink', label: 'Work.ink' };
+    }
+    if (/(^|\.)(lootlabs\.gg|loot-link\.com|loot-links\.com|lootlinks\.co|lootlink\.com|lootdest\.org|lootdest\.com|loot-labs\.com)$/i.test(host)) {
+      return { key: 'lootlabs', label: 'LootLabs' };
+    }
+    if (/(^|\.)(cuty\.io|cety\.app|cuttty\.com|lockr\.(so|net|to)|link-unlock\.com)$/i.test(host)) {
+      return { key: 'others', label: host.replace(/^www\./i, '') };
+    }
+    return null;
   }
 
-  function showResultPage(ref) {
-    const destination = atob(ref);
-    const first_path = randomPath();
-    history.replaceState(null, null, first_path);
+  function titleFor(label) {
+    return label + ' ' + LANG('Auto Unlock', '自动解锁');
+  }
 
-    const path_timer = 1000 + Math.random() * 500;
-    setInterval(function () {
-      const next_path = randomPath();
-      history.replaceState(null, null, next_path);
-    }, path_timer);
+  function openTab(url, active) {
+    try {
+      if (typeof GM_openInTab === 'function') {
+        GM_openInTab(url, { active: !!active, insert: true });
+        return true;
+      }
+    } catch (e) { /* fall through */ }
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      (document.body || document.documentElement).appendChild(a);
+      a.click();
+      a.remove();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
 
-    const page_html = "<!DOCTYPE html><html><head><title>Universal Auto Unlock</title>" +
-      "<style>body{font-family:Arial,sans-serif;background:#1a1a1a;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;color:#e0e0e0}h2{font-size:2.5em;margin-bottom:10px}p{font-size:1.2em;text-align:center;margin:5px 0}button{font-size:1.5em;padding:15px 30px;background:#333;color:#e0e0e0;border:none;border-radius:8px;cursor:pointer;transition:transform .2s,background .2s}button:hover{transform:scale(1.05);background:#4a4a4a}button:disabled{background:#555;color:#999;cursor:not-allowed}#countdown{font-size:1.3em;margin-bottom:10px}</style>" +
-      "</head><body>" + LANG("<h2>Universal Auto Unlock</h2><p>Click the button below to proceed.</p>", "<h2>Universal Auto Unlock</h2><p>点击下方按钮继续。</p>") +
-      "<div id=\"countdown\"></div><button id=\"nextBtn\">Next</button></body></html>";
-    document.documentElement.innerHTML = page_html;
+  const platform = remotePlatform(location);
+  if (!platform) return;
 
-    setTimeout(function () {
-      const countdown_el = document.getElementById("countdown");
-      const next_button = document.getElementById("nextBtn");
+  const pageWin = typeof unsafeWindow !== 'undefined' && unsafeWindow ? unsafeWindow : window;
+  const state = {
+    key: location.href,
+    label: platform.label,
+    completed: [],
+    active: '',
+    status: LANG('Preparing remote unlock…', '准备请求远程解锁服务…'),
+    result: null,
+    links: [],
+  };
 
-      next_button.addEventListener("click", function () {
-        if (!next_button.disabled && destination) {
-          window.open(destination);
-        }
-      });
+  function paint(status, active) {
+    if (status !== undefined) state.status = status;
+    if (active !== undefined) state.active = active;
+    const steps = state.completed.map(function (name) {
+      return { name: name, state: 'done' };
+    });
+    if (state.active) steps.push({ name: state.active, state: 'loading' });
+    UAU_PANEL.configure({
+      title: titleFor(state.label),
+      status: state.status,
+      steps: steps,
+      finished: !!state.result,
+      result: state.result && state.result.kind === 'text' ? state.result.value : '',
+      links: state.links,
+    });
+  }
 
-      const destination_has_hash = destination.includes("hash=");
-      if (destination_has_hash) {
-        countdown_el.style.color = "red";
-        countdown_el.style.fontWeight = "bold";
-        let seconds_left = 8;
-        countdown_el.textContent = LANG("YOU HAVE EXACTLY ", "哈希过期前你只有 ") + seconds_left + LANG(" SECONDS TO CLICK THE BUTTON BEFORE YOUR HASH EXPIRES", " 秒点击按钮");
+  async function requestRemoteBypass(url) {
+    const endpoint = new URL('https://trw.lat/api/bypass', location.href);
+    endpoint.searchParams.set('url', url);
+    endpoint.searchParams.set('mode', 'stream');
+    endpoint.searchParams.set('origin', 'Userscript');
+    if (CONFIG.verbose_Api) endpoint.searchParams.set('verbose', 'true');
 
-        const countdown_timer = setInterval(function () {
-          seconds_left = seconds_left - 1;
-          if (seconds_left > 0) {
-            countdown_el.textContent = LANG("YOU HAVE EXACTLY ", "哈希过期前你只有 ") + seconds_left + LANG(" SECONDS TO CLICK THE BUTTON BEFORE YOUR HASH EXPIRES", " 秒点击按钮");
-          } else {
-            countdown_el.textContent = LANG("THE HASH IS INVALID AND IF YOU CLICK YOU WILL BE DETECTED, STARTING BYPASS AGAIN...", "哈希已失效，点击将被检测，正在重新开始解锁…");
-            countdown_el.style.color = "";
-            countdown_el.style.fontWeight = "";
-            next_button.disabled = true;
+    const doFetch = pageWin && typeof pageWin.fetch === 'function' ? pageWin.fetch.bind(pageWin) : fetch;
+    const res = await doFetch(endpoint.href, { method: 'GET', credentials: 'omit' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
 
-            clearInterval(countdown_timer);
+    let result = null;
+    let failure = null;
 
-            setTimeout(function () {
-              location.replace(GM_getValue("bypassUrl"));
-            }, 3500);
+    function handleEvent(ev) {
+      if (!ev || typeof ev !== 'object') return false;
+      if (ev.status === 'success' && ev.success) {
+        const value = String(ev.result == null ? '' : ev.result);
+        result = { kind: /^https?:\/\//i.test(value) ? 'link' : 'text', value: value };
+        return true;
+      }
+      if (ev.status === 'error') {
+        failure = new Error(ev.result || ev.message || LANG('Remote service error', '远程服务返回错误'));
+        return true;
+      }
+      if (ev.status === 'verbose' && ev.message) {
+        paint(String(ev.message));
+      } else if (ev.status === 'processing' || ev.status === 'started') {
+        paint(LANG('Remote service is processing…', '远程服务处理中…'));
+      }
+      return false;
+    }
 
+    function handleLine(line) {
+      if (!line || !line.startsWith('data:')) return false;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return false;
+      let ev;
+      try { ev = JSON.parse(payload); } catch (e) { return false; }
+      return handleEvent(ev);
+    }
+
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      const text = await res.text();
+      for (const line of text.split(/\r?\n/)) {
+        if (handleLine(line)) break;
+      }
+    } else {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        let stop = false;
+        for (const line of lines) {
+          if (handleLine(line)) {
+            stop = true;
+            break;
           }
-        }, 1000);
+        }
+        if (stop) {
+          try { reader.cancel(); } catch (e) { /* ignore */ }
+          break;
+        }
+      }
+      if (buffer && !result && !failure) handleLine(buffer);
+    }
+
+    if (failure) throw failure;
+    if (!result) throw new Error(LANG('Remote service returned no result', '远程服务没有返回结果'));
+    return result;
+  }
+
+  async function run() {
+    UAU_PANEL.reset({
+      title: titleFor(state.label),
+      status: state.status,
+      steps: [{ name: LANG('Waiting', '等待'), state: 'loading' }],
+    });
+
+    const waitSeconds = Math.max(0, Number(CONFIG.wait) || 0);
+    if (waitSeconds > 0) {
+      const waitStart = Date.now();
+      while (true) {
+        const left = Math.ceil(waitSeconds - (Date.now() - waitStart) / 1000);
+        if (left <= 0) break;
+        paint(
+          LANG('Waiting ', '等待 ') + left + LANG('s before requesting the remote unlock service…', ' 秒后请求远程解锁服务…'),
+          LANG('Waiting ', '等待 ') + left + LANG('s', ' 秒')
+        );
+        await sleep(250);
+      }
+    }
+
+    paint(LANG('Requesting remote unlock service…', '正在请求远程解锁服务…'), LANG('Remote service unlocking', '远程服务解锁中'));
+    try {
+      const result = await requestRemoteBypass(state.key);
+      state.completed.push(state.label + LANG(' remote unlock', ' 远程解锁'));
+      state.active = '';
+      if (result.kind === 'link') {
+        state.result = result;
+        state.links = [{ url: result.value, final: true }];
+        openTab(result.value, true);
+        paint(LANG('Unlocked, the result was opened in a new tab.', '已解锁，结果已在新标签页打开。'));
       } else {
-        countdown_el.style.display = "none";
+        state.result = result;
+        paint(LANG('Unlocked, the result is shown in the panel.', '已解锁，结果已显示在面板中。'));
       }
-    }, 100);
-  }
-
-  function appendLog(output, message) {
-    const line = document.createElement("div");
-    line.textContent = "> " + message;
-    line.style.cssText = "margin-bottom:4px;color:#00e5a0;";
-    output.appendChild(line);
-    output.scrollTop = output.scrollHeight;
-  }
-
-  async function readBypassStream(response, output, original_url) {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) {
-        break;
-      }
-
-      const piece = decoder.decode(chunk.value, { stream: true });
-      buffer = buffer + piece;
-      const lines = buffer.split("\n");
-      buffer = lines.pop();
-
-      for (const line of lines) {
-        const is_data_line = line.startsWith("data: ");
-        if (!is_data_line) {
-          continue;
-        }
-
-        let event_data = null;
-        try {
-          const payload_text = line.slice(6);
-          event_data = JSON.parse(payload_text);
-        } catch (parse_error) {
-          continue;
-        }
-
-        if (event_data.status === "processing") {
-          appendLog(output, LANG("Backend is still working on it... (", "后端仍在处理中…（") + event_data.status + "s)");
-        } else if (event_data.status === "verbose" && event_data.message) {
-          appendLog(output, event_data.message);
-        } else if (event_data.status === "success" && event_data.success) {
-          appendLog(output, LANG("Bypass success, redirecting...", "解锁成功，正在跳转…"));
-          await sleep(1000);
-
-          const host = new URL(original_url).hostname;
-          const stored_result = btoa(event_data.result);
-
-          GM_setValue(CONFIG.REFParamtr, stored_result);
-
-          const return_url = "https://" + host + "/cdn-cgi/trace";
-          window.location.href = return_url;
-          return true;
-        } else if (event_data.status === "error") {
-          appendLog(output, LANG("Failed: ", "失败：") + event_data.result);
-          return true;
-        }
-      }
-    }
-
-    return true;
-  }
-
-  async function runTrwPage() {
-    const is_trw_trace = location.href.includes("https://trw.lat/cdn-cgi/trace");
-    if (!is_trw_trace) {
-      return false;
-    }
-
-    while (!document.body) {
-      await sleep(50);
-    }
-
-    const toBypassUrl = GM_getValue("bypassUrl")
-
-    document.body.innerHTML = "";
-    document.body.style.cssText = "margin:0;padding:0;background:#0a0a0a;";
-
-    const console_box = document.createElement("div");
-    console_box.style.cssText = "position:fixed;top:0;left:0;width:100vw;height:100vh;background:#0a0a0a;color:#e0e0e0;font-family:monospace;overflow:hidden;display:flex;flex-direction:column;";
-
-    const header = document.createElement("div");
-    header.style.cssText = "padding:12px;border-bottom:1px solid #2a2a2a;background:#111;font-size:0.9em;";
-    header.textContent = LANG("Universal Auto Unlock Sandbox ", "Universal Auto Unlock 沙盒");
-
-    const output = document.createElement("div");
-    output.style.cssText = "flex:1;overflow-y:auto;padding:12px;font-size:0.85em;line-height:1.6;";
-
-    console_box.appendChild(header);
-    console_box.appendChild(output);
-    document.body.appendChild(console_box);
-
-    try {
-      appendLog(output, LANG("Setting up SandBox...", "正在初始化沙盒…"));
-
-      vmRunner()
-
-      const wait_ms = CONFIG.wait * 1000;
-      const wait_started = Date.now();
-      const wait_line = document.createElement("div");
-      wait_line.style.cssText = "margin-bottom:4px;color:#00e5a0;";
-      output.appendChild(wait_line);
-
-      function paint_wait() {
-        const elapsed_ms = Date.now() - wait_started;
-        let seconds_left = (wait_ms - elapsed_ms) / 1000;
-        if (seconds_left < 0) {
-          seconds_left = 0;
-        }
-        const seconds_label = seconds_left.toFixed(2);
-        wait_line.textContent = "> " + LANG("Waiting ", "等待 ") + seconds_label + LANG("s to avoid getting detected (you can lower the time in the userscript config)", " 秒以降低检测风险（可在脚本配置中调低）");
-      }
-
-      paint_wait();
-      const tick_timer = setInterval(paint_wait, 80);
-
-      let finish_wait = null;
-      let wait_timer = null;
-      const wait_promise = new Promise(function (resolve) {
-        finish_wait = function () {
-          clearInterval(tick_timer);
-          clearTimeout(wait_timer);
-          resolve();
-        };
-        wait_timer = setTimeout(finish_wait, wait_ms);
-      });
-
-      const skip_line = document.createElement("div");
-      skip_line.style.cssText = "margin-bottom:4px;";
-      const skip_link = document.createElement("a");
-      skip_link.href = "#";
-      skip_link.textContent = LANG("skip wait", "跳过等待");
-      skip_link.style.cssText = "color:#7eb6ff;";
-      skip_link.addEventListener("click", function (click_event) {
-        click_event.preventDefault();
-        skip_link.textContent = LANG("wait skipped", "已跳过等待");
-        finish_wait();
-      });
-      skip_line.appendChild(skip_link);
-      output.appendChild(skip_line);
-      output.scrollTop = output.scrollHeight;
-
-      await wait_promise;
-      appendLog(output, LANG("Ready!", "就绪！"));
-      appendLog(output, LANG("Bypassing your link...", "正在解锁链接…"));
-
-      const encoded_target = encodeURIComponent(toBypassUrl);
-      let bypass_url = "https://trw.lat/api/bypass?url=" + encoded_target + "&mode=stream&origin=Userscript";
-      if (CONFIG.verbose_Api) {
-        bypass_url = bypass_url + "&verbose=true";
-      }
-      const response = await fetch(bypass_url, {});
-      const finished = await readBypassStream(response, output, toBypassUrl);
-      return finished;
-    } catch (request_error) {
-      appendLog(output, LANG("Error: ", "错误：") + request_error.message);
-      return false;
+    } catch (err) {
+      const reason = err && err.message ? err.message : LANG('Unknown error', '未知错误');
+      state.active = LANG('Remote unlock failed', '远程解锁失败');
+      paint(LANG('Unlock failed: ', '解锁失败：') + reason + LANG('. Refresh and try again.', '。请刷新页面重试。'));
     }
   }
 
-  async function main() {
-    const stored_ref = GM_getValue(CONFIG.REFParamtr);
-    const is_trace_page = location.href.includes("/cdn-cgi/");
-
-    if (stored_ref && is_trace_page) {
-      GM_deleteValue(CONFIG.REFParamtr);
-      showResultPage(stored_ref);
-      return;
-    }
-
-    const page_title = document.title;
-    const cloudflare_challenge = page_title.includes("Just a moment") || page_title.includes("Just a second");
-    if (cloudflare_challenge) {
-      return;
-    }
-
-    const original_href = location.href;
-    const handled_on_trw = await runTrwPage();
-    if (handled_on_trw) {
-      return;
-    }
-
-    GM_setValue("bypassUrl", original_href);
-    const trace_url = "https://trw.lat/cdn-cgi/trace";
-    window.location.assign(trace_url);
+  function start() {
+    const pageTitle = document.title || '';
+    if (pageTitle.includes('Just a moment') || pageTitle.includes('Just a second')) return;
+    run();
   }
 
-  (async function () {
-    try {
-      await main();
-    } catch (main_error) {
-      console.log(main_error);
-    }
-  })();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
 })();
