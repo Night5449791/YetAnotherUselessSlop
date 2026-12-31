@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Universal Auto Unlock
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
-// @version      2.5.9
+// @version      2.5.10
 // @description  自动完成受支持的解锁页（Rekonise、Work.ink、Linkvertise、LootLabs 等）。
 // @author       Night5449791
 // @license      MIT
@@ -88,7 +88,7 @@ if (!CONFIG.RUN_IN_VMS) {
 }
 
 
-// Old bottom-right status panel shared by all providers.
+// Status panel shared by all providers (centered, auto-sized).
 const UAU_PANEL = (function () {
   const state = {
     panel: null,
@@ -118,19 +118,20 @@ const UAU_PANEL = (function () {
     panel.setAttribute('role', 'complementary');
     panel.setAttribute('aria-label', LANG('Auto unlock status', '自动解锁状态'));
     panel.style.cssText = [
-      'position:fixed', 'right:12px', 'bottom:12px', 'z-index:2147483647',
-      'width:min(300px, calc(100vw - 24px))', 'box-sizing:border-box',
-      'padding:10px 12px', 'border-radius:12px', 'background:#18181b', 'color:#f4f4f5',
+      'position:fixed', 'top:50%', 'left:50%', 'transform:translate(-50%,-50%)', 'z-index:2147483647',
+      'width:min(560px, calc(100vw - 32px))', 'max-height:min(680px, calc(100vh - 32px))', 'height:auto',
+      'display:flex', 'flex-direction:column', 'gap:8px', 'overflow:auto', 'overscroll-behavior:contain',
+      'box-sizing:border-box', 'padding:14px 16px', 'border-radius:14px', 'background:#18181b', 'color:#f4f4f5',
       'border:1px solid #3f3f46', 'box-shadow:0 8px 24px rgba(0,0,0,.35)',
-      'font:12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif', 'text-align:left',
+      'font:13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif', 'text-align:left',
     ].join(';');
 
     const style = document.createElement('style');
     style.textContent = '#universal-auto-unlock-panel :focus-visible{outline:2px solid #93c5fd;outline-offset:2px}' +
-      '#universal-auto-unlock-panel [data-extra]:empty{display:none}';
+      '#universal-auto-unlock-panel [data-extra]:empty,#universal-auto-unlock-panel [data-status]:empty{display:none}';
 
     const header = document.createElement('div');
-    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
+    header.style.cssText = 'flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px';
 
     const title = document.createElement('strong');
     title.dataset.title = '';
@@ -158,19 +159,19 @@ const UAU_PANEL = (function () {
     status.dataset.status = '';
     status.setAttribute('role', 'status');
     status.setAttribute('aria-live', 'polite');
-    status.style.cssText = 'margin-top:4px;color:#d4d4d8;overflow-wrap:anywhere';
+    status.style.cssText = 'flex:0 0 auto;margin-top:0;color:#d4d4d8;overflow-wrap:anywhere';
 
     const stepsEl = document.createElement('ul');
     stepsEl.dataset.steps = '';
-    stepsEl.style.cssText = 'list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px';
+    stepsEl.style.cssText = 'flex:0 0 auto;list-style:none;margin:0;padding:0;display:grid;gap:4px';
 
     const extra = document.createElement('div');
     extra.dataset.extra = '';
-    extra.style.cssText = 'margin-top:8px;display:grid;gap:6px';
+    extra.style.cssText = 'flex:0 0 auto;margin-top:0;display:grid;gap:6px';
 
     const linksEl = document.createElement('div');
     linksEl.dataset.links = '';
-    linksEl.style.cssText = 'margin-top:8px;display:none;gap:4px';
+    linksEl.style.cssText = 'flex:0 0 auto;margin-top:0;display:none;gap:4px';
 
     panel.append(style, header, status, stepsEl, extra, linksEl);
     (document.body || document.documentElement).appendChild(panel);

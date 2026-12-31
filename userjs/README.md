@@ -14,7 +14,7 @@ UI text follows browser language (`navigator.languages` / `navigator.language`).
 
 ## UI
 
-Rekonise, Work.ink, LootLabs, Linkvertise, and the remote bypass flow use the old bottom-right status panel (`universal-auto-unlock-panel`): provider title, progress badge, status line, step list, inline captcha area when needed, and result links. It can be closed with `×`. The VM bridge keeps its compact toast notifications.
+Rekonise, Work.ink, LootLabs, Linkvertise, and the remote bypass flow use the centered, auto-sized status panel (`universal-auto-unlock-panel`, max 560px wide, never fullscreen): provider title, progress badge, status line, step list, inline captcha area when needed, and result links. It can be closed with `×`. The VM bridge keeps its compact toast notifications.
 
 ## Configuration
 
