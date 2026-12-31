@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Universal Auto Unlock
 // @namespace    https://github.com/Night5449791/YetAnotherSlop
-// @version      2.5.8
+// @version      2.5.9
 // @description  自动完成受支持的解锁页（Rekonise、Work.ink、Linkvertise、LootLabs 等）。
 // @author       Night5449791
 // @license      MIT
@@ -956,17 +956,88 @@ if (CONFIG.WorkInk && location.hostname == "work.ink") {
     }
   }
 
+  function readMonocleValue() {
+    const input = document.querySelector('form.monocle-enriched input[name="monocle"]') ||
+      document.querySelector('input[name="monocle"]');
+    return input && input.value ? String(input.value).trim() : ""
+  }
+
+  function decodeWorkInkUserId(encoded) {
+    const BASE = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    if (!encoded) {
+      return ""
+    }
+    let id = BASE.indexOf(encoded[0]);
+    if (id < 0) {
+      return ""
+    }
+    for (let i = 1; i < encoded.length; i++) {
+      const digit = BASE.indexOf(encoded[i]);
+      if (digit < 0) {
+        return ""
+      }
+      id = 0x3e * id + digit
+    }
+    return String(id)
+  }
+
+  function buildWorkInkWsUrl(userId, monocle) {
+    const parts = new URL(location.href).pathname.split("/").filter(Boolean),
+      query = new URLSearchParams(location.search),
+      custom = parts[1] || parts[0] || "",
+      sr = query.get("sr") || "",
+      customerToken = localStorage.getItem("customerToken") || "";
+    const params = new URLSearchParams({
+      userId: String(userId),
+      custom,
+      referrer: "https://work.ink/",
+      toLink: "",
+      serverOverride: sr,
+      customerSessionToken: customerToken,
+      monocleAssessment: monocle
+    });
+    return "wss://work.ink/_api/v2/ws?" + params.toString()
+  }
+
   function captureMonocle() {
     return new Promise(resolve => {
       const PageWS = unsafeWindow.WebSocket;
+      let finished = false,
+        pollTimer = null,
+        stopTimer = null;
+
+      function stop() {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null
+        }
+        if (stopTimer) {
+          clearTimeout(stopTimer);
+          stopTimer = null
+        }
+        unsafeWindow.WebSocket = NATIVE_WEBSOCKET
+      }
+
+      function finish(result) {
+        if (finished) {
+          return
+        }
+        finished = true;
+        stop();
+        resolve(result)
+      }
 
       function HookedWS(url, protocols) {
-        if (String(url).includes("monocleAssessment")) {
-          unsafeWindow.WebSocket = NATIVE_WEBSOCKET;
-          resolve({
-            monocle: new URL(url, location.href).searchParams.get("monocleAssessment"),
-            wsUrl: url
-          });
+        const href = String(url);
+        if (href.includes("monocleAssessment")) {
+          const token = new URL(href, location.href).searchParams.get("monocleAssessment") || "";
+          if (token) {
+            finish({
+              monocle: token,
+              wsUrl: href
+            })
+          }
+          // Swallow the page's own socket while we wait for the real token.
           return {
             readyState: 0x3,
             onopen: null,
@@ -988,7 +1059,30 @@ if (CONFIG.WorkInk && location.hostname == "work.ink") {
       }
       HookedWS.prototype = PageWS.prototype;
       for (const state of ["CONNECTING", "OPEN", "CLOSING", "CLOSED"]) HookedWS[state] = PageWS[state];
-      unsafeWindow.WebSocket = HookedWS
+      unsafeWindow.WebSocket = HookedWS;
+
+      function pollMonocle() {
+        if (finished) {
+          return
+        }
+        const value = readMonocleValue();
+        if (value) {
+          finish({
+            monocle: value,
+            wsUrl: ""
+          })
+        }
+      }
+      pollMonocle();
+      pollTimer = setInterval(pollMonocle, 0xc8);
+      stopTimer = setTimeout(() => {
+        if (finished) {
+          return
+        }
+        finished = true;
+        stop();
+        resolve({})
+      }, 0xafc8)
     })
   }
 
@@ -1010,14 +1104,18 @@ if (CONFIG.WorkInk && location.hostname == "work.ink") {
     try {
       notifyo1 = "Fetching UserID...";
       const html = await (await fetch(location.href)).text(),
-        userId = html.match(new RegExp("f_user_id\\s*:\\s*[\"']?(\\d+)[\"']?", ""))?.[0x1];
+        routeParts = new URL(location.href).pathname.split("/").filter(Boolean);
+      let userId = html.match(new RegExp("f_user_id\\s*:\\s*[\"']?(\\d+)[\"']?", ""))?.[0x1];
+      if (!userId) {
+        userId = decodeWorkInkUserId(routeParts[0] || "")
+      }
       notifyo1 = "UserID :" + userId;
       if (!userId) {
         location.reload();
         return
       }
       notifyo1 = "WS Lib hooked! waiting for Monocle to complete...";
-      const {
+      let {
         monocle,
         wsUrl
       } = await Promise.race([capture, sleep(0xea60).then(() => {
@@ -1033,6 +1131,9 @@ if (CONFIG.WorkInk && location.hostname == "work.ink") {
         alert(LANG("Empty mono, retrying (", "monocle 为空，正在重试（") + tries + "/5)");
         location.reload();
         return
+      }
+      if (!wsUrl) {
+        wsUrl = buildWorkInkWsUrl(userId, monocle)
       }
       sessionStorage.removeItem("uau_monocle_tries");
       notifyo1 = "Monocle obtained! redirecting to safe VM...";
