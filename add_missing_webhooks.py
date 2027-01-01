@@ -2,7 +2,10 @@
 """Add wildcard webhooks and fix Discord webhook URLs missing /github.
 
 Uses the GitHub CLI (gh) for auth and API requests.
-Pass --webhook-url or set WEBHOOK_URL when repos without webhooks need one.
+Per-repo webhook lists are cached in env/webhooks_cache.json so repeat runs skip
+the per-repo hooks queries; use --refresh to query GitHub again.
+Pass --webhook-url, set WEBHOOK_URL, or place the URL in env/webhook when repos
+without webhooks need one.
 """
 
 import argparse
@@ -11,8 +14,25 @@ import os
 import re
 import subprocess
 import sys
+import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlsplit
+
+
+ENV_WEBHOOK_PATH = Path(__file__).resolve().parent / "env" / "webhook"
+CACHE_PATH = Path(__file__).resolve().parent / "env" / "webhooks_cache.json"
+CACHE_TTL_SECONDS = 24 * 60 * 60
+
+
+def default_webhook_url() -> str:
+    value = os.environ.get("WEBHOOK_URL", "").strip()
+    if value:
+        return value
+    try:
+        return ENV_WEBHOOK_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 def run_gh(args: list[str], input_data: str | None = None) -> str:
@@ -59,6 +79,47 @@ def list_hooks(repo: str) -> list[dict[str, Any]]:
         if isinstance(page, list):
             hooks.extend(page)
     return hooks
+
+
+def load_cache() -> dict[str, dict[str, Any]]:
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    repos = data.get("repos") if isinstance(data, dict) else None
+    return repos if isinstance(repos, dict) else {}
+
+
+def save_cache(cache: dict[str, dict[str, Any]]) -> None:
+    try:
+        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CACHE_PATH.with_name(CACHE_PATH.name + ".tmp")
+        tmp.write_text(
+            json.dumps({"version": 1, "repos": cache}, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        tmp.replace(CACHE_PATH)
+    except OSError as exc:
+        print(f"[warn] failed to save webhook cache: {exc}", file=sys.stderr)
+
+
+def get_cached_hooks(
+    cache: dict[str, dict[str, Any]], repo: str, ttl: int
+) -> list[dict[str, Any]] | None:
+    entry = cache.get(repo)
+    if not isinstance(entry, dict):
+        return None
+    fetched_at = entry.get("fetchedAt")
+    if not isinstance(fetched_at, (int, float)) or time.time() - fetched_at > ttl:
+        return None
+    hooks = entry.get("hooks")
+    return hooks if isinstance(hooks, list) else None
+
+
+def set_cached_hooks(
+    cache: dict[str, dict[str, Any]], repo: str, hooks: list[dict[str, Any]]
+) -> None:
+    cache[repo] = {"fetchedAt": int(time.time()), "hooks": hooks}
 
 
 def is_discord_webhook(url: str) -> bool:
@@ -129,8 +190,19 @@ def main() -> int:
     parser.add_argument(
         "--webhook-url",
         dest="webhookUrl",
-        default=os.environ.get("WEBHOOK_URL", ""),
-        help="Webhook URL for repos without webhooks (or set WEBHOOK_URL)",
+        default=default_webhook_url(),
+        help="Webhook URL for repos without webhooks (or set WEBHOOK_URL / env/webhook)",
+    )
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Ignore the cached webhook list and query GitHub again",
+    )
+    parser.add_argument(
+        "--cache-ttl",
+        type=int,
+        default=CACHE_TTL_SECONDS,
+        help="Seconds before a cached webhook list expires (default: 86400)",
     )
     parser.add_argument(
         "owners",
@@ -143,7 +215,7 @@ def main() -> int:
     if webhookUrl:
         parsed = urlparse(webhookUrl)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            parser.error("provide a valid http(s) URL with --webhook-url or WEBHOOK_URL")
+            parser.error("provide a valid http(s) URL with --webhook-url, WEBHOOK_URL or env/webhook")
 
     try:
         repos = list_repos(args.owners)
@@ -151,52 +223,73 @@ def main() -> int:
         print(f"[error] failed to list repositories: {exc}", file=sys.stderr)
         return 1
 
+    cache = load_cache()
+    cache_changed = False
+    cache_hits = 0
     added = fixed = skipped = failed = 0
-    for repo in repos:
-        name = repo["nameWithOwner"]
-        if repo.get("isArchived"):
-            print(f"[skip] {name}: archived")
-            skipped += 1
-            continue
-        if repo.get("viewerPermission") != "ADMIN":
-            print(f"[skip] {name}: no admin permission ({repo.get('viewerPermission')})")
-            skipped += 1
-            continue
-
-        try:
-            hooks = list_hooks(name)
-            if not hooks:
-                if not webhookUrl:
-                    print(
-                        f"[error] {name}: no webhooks and no --webhook-url/WEBHOOK_URL provided",
-                        file=sys.stderr,
-                    )
-                    failed += 1
-                    continue
-                print(f"[add] {name}: no webhook, creating...")
-                hook = create_webhook(name, webhookUrl)
-                print(f"[ok] {name}: created webhook id={hook.get('id', '?')}")
-                added += 1
+    try:
+        for repo in repos:
+            name = repo["nameWithOwner"]
+            if repo.get("isArchived"):
+                print(f"[skip] {name}: archived")
+                skipped += 1
+                continue
+            if repo.get("viewerPermission") != "ADMIN":
+                print(f"[skip] {name}: no admin permission ({repo.get('viewerPermission')})")
+                skipped += 1
                 continue
 
-            for hook in hooks:
-                url = (hook.get("config") or {}).get("url", "")
-                if not is_discord_webhook(url) or has_github_suffix(url):
+            try:
+                hooks = None
+                if not args.refresh:
+                    hooks = get_cached_hooks(cache, name, args.cache_ttl)
+                if hooks is None:
+                    hooks = list_hooks(name)
+                    set_cached_hooks(cache, name, hooks)
+                    cache_changed = True
+                else:
+                    cache_hits += 1
+                if not hooks:
+                    if not webhookUrl:
+                        print(
+                            f"[error] {name}: no webhooks and no --webhook-url/WEBHOOK_URL/env/webhook provided",
+                            file=sys.stderr,
+                        )
+                        failed += 1
+                        continue
+                    print(f"[add] {name}: no webhook, creating...")
+                    hook = create_webhook(name, webhookUrl)
+                    hooks.append(hook)
+                    set_cached_hooks(cache, name, hooks)
+                    cache_changed = True
+                    print(f"[ok] {name}: created webhook id={hook.get('id', '?')}")
+                    added += 1
                     continue
-                print(f"[fix] {name}: hook {hook['id']} missing /github, updating...")
-                updated = fix_discord_webhook(name, hook)
-                new_url = (updated.get("config") or {}).get("url", "")
-                if not has_github_suffix(new_url):
-                    raise RuntimeError(f"updated URL has no /github suffix: {new_url!r}")
-                print(f"[ok] {name}: hook {hook['id']} now ends with /github")
-                fixed += 1
-        except (RuntimeError, json.JSONDecodeError) as exc:
-            print(f"[error] {name}: {exc}", file=sys.stderr)
-            failed += 1
+
+                for index, hook in enumerate(hooks):
+                    url = (hook.get("config") or {}).get("url", "")
+                    if not is_discord_webhook(url) or has_github_suffix(url):
+                        continue
+                    print(f"[fix] {name}: hook {hook['id']} missing /github, updating...")
+                    updated = fix_discord_webhook(name, hook)
+                    new_url = (updated.get("config") or {}).get("url", "")
+                    if not has_github_suffix(new_url):
+                        raise RuntimeError(f"updated URL has no /github suffix: {new_url!r}")
+                    hooks[index] = updated
+                    set_cached_hooks(cache, name, hooks)
+                    cache_changed = True
+                    print(f"[ok] {name}: hook {hook['id']} now ends with /github")
+                    fixed += 1
+            except (RuntimeError, json.JSONDecodeError) as exc:
+                print(f"[error] {name}: {exc}", file=sys.stderr)
+                failed += 1
+    finally:
+        if cache_changed:
+            save_cache(cache)
 
     print(
         f"\nScanned {len(repos)} repo(s): added {added}, fixed {fixed}, "
-        f"skipped {skipped}, failed {failed}"
+        f"skipped {skipped}, failed {failed}, cache hits {cache_hits}"
     )
     return 1 if failed else 0
 
